@@ -745,6 +745,128 @@ cleanup_run() {
   esac
 }
 
+# ---------------------------------------------------------------- disk
+# Snapper snapshots. Listing them needs root (/.snapshots is root-only), so
+# snapshots-list asks for the password once (pkexec snapper list) and only
+# reads; snapshots-configs (unprivileged) says whether snapper is set up.
+# Kept, never deleted: snapshot 0 (the running system), the newest one of
+# each config, the active (mounted) and default ones, and the one the
+# kernel booted from (rootflags=subvol=…/.snapshots/N/snapshot).
+# shellcheck disable=SC2016 # jq variables, not shell ones
+SNAP_JQ='
+  to_entries[] | .key as $c
+  | (.value | map(select(.number != 0))) as $l
+  | ($l | map(.number) | max) as $max
+  | $l[]
+  | [$c, (.number | tostring), (.date // ""), ((.["used-space"] // -1) | tostring),
+     (if .number == $max then "newest"
+      elif (.active == true) or ($c == "root" and .number == $booted) then "booted"
+      elif .default == true then "default"
+      else "" end),
+     ((.description // "") | gsub("[\t\n\r]"; " "))]
+  | @tsv'
+
+snapshots_configs() {
+  command -v snapper >/dev/null 2>&1 || return 0
+  snapper --csvout --no-headers list-configs --columns config 2>/dev/null | grep -E '^[A-Za-z0-9_.-]+$' || true
+}
+
+# The root snapshot the kernel booted from, else -1.
+snapshot_booted() {
+  local n
+  n=$(tr ' ' '\n' < "$ROOT/proc/cmdline" 2>/dev/null | sed -nE 's#^rootflags=(.*,)?subvol=/?@?/?\.snapshots/([0-9]+)/snapshot(,.*)?$#\2#p' | head -1)
+  echo "${n:--1}"
+}
+
+valid_snap_config() {
+  [[ "$1" =~ ^[A-Za-z0-9_.-]+$ ]] && snapshots_configs | grep -qxF -- "$1"
+}
+
+# config \t number \t date \t used bytes (-1 unknown) \t kept-because \t description
+snapshots_list() {
+  command -v snapper >/dev/null 2>&1 || return 0
+  [[ -n "$(snapshots_configs)" ]] || return 0
+  local json
+  json=$(pkexec snapper --jsonout list -a) || exit 1
+  printf '%s' "$json" | jq -r --argjson booted "$(snapshot_booted)" "$SNAP_JQ"
+}
+
+# snapshots-remove CONFIG NUMBER: checks the keep rules again as root, on a
+# fresh list, then snapper delete.
+snapshots_remove() {
+  [[ "$#" -eq 0 ]] && exit 0
+  local cfg="$1" num="${2:-}"
+  if ! valid_snap_config "$cfg"; then
+    echo "refusing: unknown snapper config '$cfg'" >&2
+    exit 2
+  fi
+  if [[ ! "$num" =~ ^[1-9][0-9]{0,8}$ ]]; then
+    echo "refusing: invalid snapshot number '$num'" >&2
+    exit 2
+  fi
+  # shellcheck disable=SC2016 # $1.. expand in the root shell, on purpose
+  pkexec env PATH="/usr/bin:/bin" bash -c '
+    set -euo pipefail
+    cfg=$1 num=$2 booted=$3 filter=$4
+    kept=$(snapper --jsonout -c "$cfg" list | jq -r --argjson booted "$booted" "$filter" \
+      | awk -F "\t" -v n="$num" "\$2 == n { k = (\$5 == \"\" ? \"ok\" : \$5) } END { print (k == \"\" ? \"missing\" : k) }")
+    case $kept in
+      ok) exec snapper -c "$cfg" delete "$num" ;;
+      missing) echo "refusing: snapshot $num of $cfg not found" >&2; exit 2 ;;
+      *) echo "refusing: snapshot $num of $cfg is kept ($kept)" >&2; exit 2 ;;
+    esac
+  ' _ "$cfg" "$num" "$(snapshot_booted)" "$SNAP_JQ"
+  echo "tidy: deleted snapshot $num"
+}
+
+# Large files in $HOME. Skipped: every hidden folder and file right in
+# $HOME (caches, Trash, app config and state, agent sessions and logins,
+# package and tool stores: trashing a file there breaks the app rather than
+# freeing something you own), game installs (~/Games, where Heroic and
+# Lutris put them, and Steam libraries: a missing file breaks the game),
+# .git and node_modules anywhere, other filesystems, and names with a tab
+# or newline.
+# bigfiles-list [MIN_MIB]  ->  bytes \t mtime (s) \t path, biggest first (200 max)
+bigfiles_list() {
+  local min="${1:-100}" home
+  [[ "$min" =~ ^[1-9][0-9]{0,6}$ ]] || { echo "refusing: invalid size '$min'" >&2; exit 2; }
+  home=$(realpath -e -- "$HOME") || return 0
+  find "$home" -xdev \( -path "$home/.*" -o -path "$home/Games" -o -name steamapps -o -name .git -o -name node_modules \) -prune -o \
+    -type f -size +"$((min * 1024 - 1))"k ! -name $'*\n*' ! -name $'*\t*' -printf '%s\t%T@\t%p\n' 2>/dev/null \
+    | awk -F '\t' '{ sub(/\..*/, "", $2); print $1 "\t" $2 "\t" $3 }' | sort -t $'\t' -k1,1nr | head -200 || true
+}
+
+# A file the finder may touch: a real (not symlinked) regular file under
+# $HOME, outside the skipped stores. Prints its resolved path.
+bigfile_target() {
+  local f="$1" home resolved
+  home=$(realpath -e -- "$HOME") || return 1
+  [[ -L "$f" ]] && return 1
+  resolved=$(realpath -e -- "$f" 2>/dev/null) || return 1
+  [[ "$resolved" == "$home"/* && -f "$resolved" ]] || return 1
+  [[ "$resolved" == "$home"/.* || "$resolved" == "$home"/Games/* || "$resolved" == */steamapps/* ]] && return 1
+  [[ "$resolved" == */.git/* || "$resolved" == */node_modules/* ]] && return 1
+  printf '%s\n' "$resolved"
+}
+
+# Moves to Trash (gio trash: restore it from the Trash), never deletes.
+bigfiles_trash() {
+  [[ "$#" -eq 0 ]] && exit 0
+  local target
+  target=$(bigfile_target "$1") || { echo "refusing: not a large file in your home folder" >&2; exit 2; }
+  command -v gio >/dev/null 2>&1 || { echo "gio is missing, nothing was moved" >&2; exit 1; }
+  gio trash -- "$target"
+  echo "tidy: moved $(basename -- "$target") to Trash"
+}
+
+# Opens the folder that holds the file in the file manager.
+bigfiles_open() {
+  [[ "$#" -eq 0 ]] && exit 0
+  local target
+  target=$(bigfile_target "$1") || { echo "refusing: not a large file in your home folder" >&2; exit 2; }
+  setsid -f xdg-open "$(dirname -- "$target")" >/dev/null 2>&1 < /dev/null
+}
+
 cmd="${1:-}"
 shift || true
 case "$cmd" in
@@ -768,5 +890,11 @@ case "$cmd" in
   systemd-enable) systemd_user_enable "$@" ;;
   cleanup-status) cleanup_status ;;
   cleanup-run) cleanup_run "$@" ;;
+  snapshots-configs) snapshots_configs ;;
+  snapshots-list) snapshots_list ;;
+  snapshots-remove) snapshots_remove "$@" ;;
+  bigfiles-list) bigfiles_list "$@" ;;
+  bigfiles-trash) bigfiles_trash "$@" ;;
+  bigfiles-open) bigfiles_open "$@" ;;
   *) echo "unknown command: $cmd" >&2; exit 1 ;;
 esac

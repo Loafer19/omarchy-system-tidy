@@ -18,5 +18,17 @@ case "${1:-}" in
   cleanup-status) printf '%s\n' 'pacman	312' 'pacman-total	4210' 'coredump	1480' 'trash	240' \
     'docker	0' 'browser	1630' 'aur	520' 'dev	760' 'agents	14' 'agents-running	' \
     'mise	410' 'journal	64.0' 'journal-total	164.0' ;;
+  snapshots-configs) echo root ;;
+  snapshots-list) printf '%s\n' \
+    'root	41	2026-11-30 09:12:44	1932735283	newest	4.6.0' \
+    'root	40	2026-11-24 18:03:10	612368384		4.5.2' \
+    'root	39	2026-11-12 08:40:51	288358400		4.5.1' \
+    'root	38	2026-10-28 21:15:02	-1		before removing example-app' ;;
+  bigfiles-list) printf '%s\n' \
+    '6012954214	1764000000	/home/you/VMs/example.qcow2' \
+    '2254857830	1763000000	/home/you/Downloads/example-linux.iso' \
+    '1288490188	1761000000	/home/you/Videos/recording.mkv' \
+    '524288000	1759000000	/home/you/Downloads/dataset.tar.zst' \
+    '157286400	1757000000	/home/you/Music/live-set.flac' ;;
   *) echo "preview backend: refused ${1:-}" >&2; exit 1 ;;
 esac

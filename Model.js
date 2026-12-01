@@ -108,6 +108,40 @@ function withLastUsed(packages, lastUsedMap) {
   return out
 }
 
+// snapshots-list: newest first, per config.
+function parseSnapshots(text) {
+  var rows = parseTsvRows(text, ["config", "number", "date", "bytes", "keep", "description"]).filter(function(r) {
+    return /^[0-9]+$/.test(r.number)
+  }).map(function(r) {
+    return { config: r.config, number: parseInt(r.number, 10), date: r.date, bytes: parseFloat(r.bytes), keep: r.keep, description: r.description }
+  })
+  rows.sort(function(a, b) { return a.config === b.config ? b.number - a.number : (a.config < b.config ? -1 : 1) })
+  return rows
+}
+
+// bigfiles-list: biggest first.
+function parseBigFiles(text) {
+  var rows = parseTsvRows(text, ["bytes", "mtime", "path"]).filter(function(r) { return r.path.charAt(0) === "/" }).map(function(r) {
+    var slash = r.path.lastIndexOf("/")
+    return { bytes: parseFloat(r.bytes) || 0, mtime: parseInt(r.mtime, 10) || 0, path: r.path, name: r.path.slice(slash + 1), dir: r.path.slice(0, slash) || "/" }
+  })
+  rows.sort(function(a, b) { return b.bytes - a.bytes })
+  return rows
+}
+
+// "2026-11-30" (local time) for a time in seconds.
+function formatDay(seconds) {
+  var d = new Date(seconds * 1000)
+  if (!seconds || isNaN(d.getTime())) return "unknown"
+  function two(n) { return n < 10 ? "0" + n : String(n) }
+  return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate())
+}
+
+// /home/<user>/… -> ~/…
+function homePath(path) {
+  return String(path || "").replace(/^\/home\/[^\/]+/, "~")
+}
+
 function formatMib(mb) {
   var n = parseFloat(mb)
   if (isNaN(n)) return "0 MiB"

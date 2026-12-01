@@ -37,7 +37,19 @@ case "$1" in
   -Q) grep -qx -- "$2" "$FX/explicit" || exit 1 ;;
 esac'
 stub expac 'shift 2; fmt=$1; shift; for p in "$@"; do s=$(grep -P "^$p\t" "$FX/sizes" | cut -f2); s=${s:-0.00 MiB}; if [ "$fmt" = "%n\t%m" ] || [ "$fmt" = "%n\\t%m" ]; then printf "%s\t%s\n" "$p" "$s"; else echo "$s"; fi; done'
-stub pkexec
+# pkexec only logs, unless FX/pkexec-run says to run the root script (minus
+# its env PATH=…, so the stubs below stay in reach).
+stub pkexec '[ -f "$FX/pkexec.out" ] && cat "$FX/pkexec.out"
+[ -f "$FX/pkexec-run" ] || exit 0
+if [ "$1" = env ]; then shift; while [ "${1#*=}" != "$1" ]; do shift; done; fi
+exec "$@"'
+stub snapper 'case "$*" in
+  "--csvout --no-headers list-configs --columns config") cat "$FX/snapper-configs" 2>/dev/null ;;
+  "--jsonout list -a"|"--jsonout -c root list") cat "$FX/snapper.json" ;;
+esac'
+stub gio
+stub xdg-open
+stub setsid '[ "$1" = -f ] && shift; "$@"'
 stub paccache 'cat "$FX/paccache" 2>/dev/null'
 stub systemctl 'cat "$FX/systemctl.$1.$2" 2>/dev/null; exit 0'
 stub docker '[ -f "$FX/docker-denied" ] && { echo "permission denied" >&2; exit 1; }
@@ -53,6 +65,8 @@ stub omarchy-agent-account-dispatch
 stub pgrep 'for n in $(cat "$FX/running" 2>/dev/null); do [ "${!#}" = "$n" ] && exit 0; done; exit 1'
 stub sudo 'echo "sudo must never be called" >&2; exit 99'
 
+jq_real=$(command -v jq || true)
+[[ -n "$jq_real" ]] && ln -s "$jq_real" "$bin/jq"
 export PATH="$bin:/usr/bin:/bin"
 export HOME=$tmp/home TIDY_ROOT=$tmp/root XDG_DATA_HOME='' XDG_CACHE_HOME=
 mkdir -p "$HOME" "$TIDY_ROOT/usr/share/omarchy/install" "$TIDY_ROOT/var/log" "$TIDY_ROOT/etc"
@@ -250,6 +264,70 @@ exists "firefox profile dir kept" "$HOME/.cache/mozilla/firefox/abc.default/cach
 exists "chrome profile (cookies) never touched" "$HOME/.config/google-chrome/Default/Cookies"
 : > "$FX/running"
 
+
+# ---------------------------------------------------------------- disk
+echo "== snapshots"
+reset_calls; expect "no snapper config: nothing listed, no pkexec" "$(B snapshots-list):$(calls | grep -c pkexec || true)" ":0"
+printf 'root\n' > "$FX/snapper-configs"
+cat > "$FX/snapper.json" <<'EOF'
+{"root":[
+ {"number":0,"default":false,"active":false,"date":"","used-space":null,"description":"current"},
+ {"number":3,"default":false,"active":false,"date":"2026-11-01 10:00:00","used-space":1048576,"description":"before update"},
+ {"number":4,"default":true,"active":false,"date":"2026-11-02 10:00:00","used-space":null,"description":"default one"},
+ {"number":5,"default":false,"active":false,"date":"2026-11-03 10:00:00","used-space":2048,"description":"booted\tone"},
+ {"number":6,"default":false,"active":true,"date":"2026-11-04 10:00:00","used-space":4096,"description":"mounted"},
+ {"number":7,"default":false,"active":false,"date":"2026-11-05 10:00:00","used-space":8192,"description":"newest"}
+]}
+EOF
+mkdir -p "$TIDY_ROOT/proc"
+echo "BOOT_IMAGE=/vmlinuz root=/dev/mapper/root rootflags=subvol=@/.snapshots/5/snapshot rw" > "$TIDY_ROOT/proc/cmdline"
+cp "$FX/snapper.json" "$FX/pkexec.out"
+reset_calls; list=$(B snapshots-list)
+expect "snapshots listed through one pkexec" "$(calls | grep pkexec)" "pkexec snapper --jsonout list -a"
+expect "snapshot 0 is not listed" "$(cut -f2 <<<"$list" | tr '\n' ' ')" "3 4 5 6 7 "
+expect "keep reasons: default, booted (cmdline), active, newest" "$(cut -f5 <<<"$list" | tr '\n' ',')" ",default,booted,booted,newest,"
+expect "unknown size is -1" "$(awk -F'\t' '$2==4{print $4}' <<<"$list")" "-1"
+expect "description keeps one line" "$(awk -F'\t' '$2==5{print $6}' <<<"$list")" "booted one"
+rm -f "$FX/pkexec.out"
+for bad in "root 0" "root -1" "root 3x" "nope 3" "root" "../x 3"; do
+  reset_calls
+  # shellcheck disable=SC2086 # split on purpose
+  expect "snapshots-remove refuses '$bad' (rc 2, no pkexec)" "$(rc_of B snapshots-remove $bad):$(calls | grep -c pkexec || true)" "2:0"
+done
+touch "$FX/pkexec-run"
+for n in 4 5 6 7 9; do
+  reset_calls; rc=$(rc_of B snapshots-remove root "$n")
+  expect "kept or missing snapshot $n refused as root, no delete" "$rc:$(calls | grep -c 'snapper -c root delete' || true)" "2:0"
+done
+reset_calls; out=$(B snapshots-remove root 3)
+expect_has "deletable snapshot deleted with snapper" "$(calls)" "snapper -c root delete 3"
+expect "delete reports" "$out" "tidy: deleted snapshot 3"
+rm -f "$FX/pkexec-run"
+
+echo "== large files"
+mkdir -p "$HOME/Games/Heroic/x" "$HOME/lib/steamapps/common" "$HOME/Downloads" "$HOME/.cache/big" "$HOME/proj/.git" "$HOME/proj/node_modules" "$HOME/.local/share/Trash/files" "$HOME/.config/app"
+for f in Downloads/big.iso Downloads/small.txt .cache/big/blob proj/.git/pack proj/node_modules/blob .local/share/Trash/files/old .config/app/db "Downloads/two words.mkv"; do : > "$HOME/$f"; done
+truncate -s 3M "$HOME/Games/Heroic/x/pak" "$HOME/lib/steamapps/common/pak"
+truncate -s 3M "$HOME/Downloads/big.iso" "$HOME/.cache/big/blob" "$HOME/proj/.git/pack" "$HOME/proj/node_modules/blob" "$HOME/.local/share/Trash/files/old" "$HOME/.config/app/db"
+truncate -s 2M "$HOME/Downloads/two words.mkv"
+truncate -s 1K "$HOME/Downloads/small.txt"
+ln -s "$HOME/Downloads/big.iso" "$HOME/link.iso"
+list=$(B bigfiles-list 1)
+expect "large files: biggest first, stores, games and links skipped" "$(cut -f3 <<<"$list" | sed "s#$HOME/##" | tr '\n' '|')" "Downloads/big.iso|Downloads/two words.mkv|"
+expect "size in bytes" "$(head -1 <<<"$list" | cut -f1)" "3145728"
+expect "threshold" "$(B bigfiles-list 3 | wc -l)" "1"
+reset_calls; expect "bad threshold refused" "$(rc_of B bigfiles-list 0)$(rc_of B bigfiles-list x)" "22"
+reset_calls; out=$(B bigfiles-trash "$HOME/Downloads/two words.mkv")
+expect "trash goes through gio trash" "$(calls)" "gio trash -- $HOME/Downloads/two words.mkv"
+expect "trash reports" "$out" "tidy: moved two words.mkv to Trash"
+exists "never deleted by tidy itself" "$HOME/Downloads/two words.mkv"
+for bad in "$HOME/Games/Heroic/x/pak" "$HOME/lib/steamapps/common/pak" "$HOME/link.iso" "$HOME/.cache/big/blob" "$HOME/proj/.git/pack" "$HOME/.config/app/db" "$HOME/Downloads" "$tmp/calls.log" "$HOME/nope" "$HOME/Downloads/../../calls.log"; do
+  reset_calls; expect "trash refuses ${bad#"$tmp"/} (rc 2, no gio)" "$(rc_of B bigfiles-trash "$bad"):$(calls)" "2:"
+done
+reset_calls; B bigfiles-open "$HOME/Downloads/big.iso"
+expect "open folder: the containing folder, detached" "$(calls | grep ^setsid)" "setsid -f xdg-open $HOME/Downloads"
+reset_calls; expect "open refuses outside home" "$(rc_of B bigfiles-open /etc/passwd):$(calls)" "2:"
+
 # ---------------------------------------------------------------- error paths
 echo "== error paths"
 reset_calls; rc=0; err=$(B bogus-command 2>&1) || rc=$?
@@ -257,7 +335,7 @@ expect "unknown command: rc 1, nothing run" "$rc:$(calls)" "1:"
 expect "unknown command named" "$err" "unknown command: bogus-command"
 reset_calls; expect "no command: rc 1" "$(rc_of B):$(calls)" "1:"
 for verb in packages-remove packages-pacnew-remove agents-remove webapps-remove tui-remove \
-  autostart-disable autostart-enable systemd-disable systemd-enable; do
+  autostart-disable autostart-enable systemd-disable systemd-enable snapshots-remove bigfiles-trash bigfiles-open; do
   reset_calls; expect "$verb without a target is a no-op" "$(rc_of B "$verb"):$(calls)" "0:"
 done
 reset_calls; expect "cleanup-run without a target fails, nothing run" "$(rc_of B cleanup-run | sed 's/[1-9][0-9]*/fail/'):$(calls)" "fail:"

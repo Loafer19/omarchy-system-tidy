@@ -23,3 +23,6 @@ cp "$root/tests/preview/backend.sh" "$cfg/plugin/scripts/backend.sh"
 cp "$root/tests/preview/shell.qml" "$cfg/shell.qml"
 
 yoyo_preview_render preview.png . PREVIEW_TAB=cleanup
+mkdir -p "$out/docs"
+yoyo_preview_render docs/snapshots.png . PREVIEW_TAB=disk PREVIEW_FILTER=snapshots
+yoyo_preview_render docs/large-files.png . PREVIEW_TAB=disk PREVIEW_FILTER=files

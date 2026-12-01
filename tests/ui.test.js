@@ -39,7 +39,7 @@ eq("rows ↑ on the first row without filters → active tab", N.move({ section:
 // --- Nav: horizontal -----------------------------------------------------------
 eq("tabs → switches tab", N.move({ section: "tabs", index: 0 }, 1, 0, ctx()), { section: "tabs", index: 1, tab: "cleanup" })
 eq("tabs ← at the start → clamps", N.move({ section: "tabs", index: 0 }, -1, 0, ctx()), { section: "tabs", index: 0, tab: "packages" })
-eq("tabs → at the end → clamps", N.move({ section: "tabs", index: 3 }, 1, 0, ctx()), { section: "tabs", index: 3, tab: "launchers" })
+eq("tabs → at the end → clamps", N.move({ section: "tabs", index: 4 }, 1, 0, ctx()), { section: "tabs", index: 4, tab: "disk" })
 eq("filters → applies the next filter", N.move({ section: "filters", index: 0 }, 1, 0, ctx()), { section: "filters", index: 1, filter: "orphans" })
 eq("filters ← at the start → clamps", N.move({ section: "filters", index: 0 }, -1, 0, ctx()), { section: "filters", index: 0, filter: "extra" })
 eq("filters on a tab without filters → nothing", N.move({ section: "filters", index: 0 }, 1, 0, ctx({ chips: [] })), null)
@@ -47,12 +47,12 @@ eq("rows ←/→ → nothing", N.move({ section: "rows", index: 1 }, 1, 0, ctx()
 eq("no movement → nothing", N.move({ section: "rows", index: 1 }, 0, 0, ctx()), null)
 
 // --- Nav: Tab / Shift+Tab ------------------------------------------------------
-eq("cycleIndex forward + wrap", [N.cycleIndex(tabs, "packages", 1), N.cycleIndex(tabs, "launchers", 1)], [1, 0])
-eq("cycleIndex backward + wrap", [N.cycleIndex(tabs, "cleanup", -1), N.cycleIndex(tabs, "packages", -1)], [0, 3])
+eq("cycleIndex forward + wrap", [N.cycleIndex(tabs, "packages", 1), N.cycleIndex(tabs, "disk", 1)], [1, 0])
+eq("cycleIndex backward + wrap", [N.cycleIndex(tabs, "cleanup", -1), N.cycleIndex(tabs, "packages", -1)], [0, 4])
 eq("cycleIndex with no tabs", N.cycleIndex([], "packages", 1), -1)
 
 // --- Rows: constants -----------------------------------------------------------
-eq("tabs in order", tabs.map(t => t.key), ["packages", "cleanup", "startup", "launchers"])
+eq("tabs in order", tabs.map(t => t.key), ["packages", "cleanup", "startup", "launchers", "disk"])
 eq("chipsForTab", ["packages", "cleanup", "startup", "launchers", "nope"].map(t => R.chipsForTab(t).map(c => c.key)),
   [["extra", "orphans", "pacnew", "agents"], [], ["autostart", "services"], ["webapps", "tuis"], []])
 eq("default filter is each tab's first chip", ["packages", "startup", "launchers"].map(t => R.DEFAULT_FILTERS[t] === R.chipsForTab(t)[0].key), [true, true, true])
@@ -145,6 +145,34 @@ eq("rowAction startup", [
 eq("startupEnableAction message", R.startupEnableAction({ name: "nextcloud", kind: "autostart" }), { args: ["autostart-enable", "nextcloud"], message: "Enabling nextcloud…" })
 eq("rowAction cleanup", R.rowAction(c("cleanup"), { key: "pacman" }), { args: ["cleanup-run", "pacman"], message: "Cleaning Pacman cache…" })
 eq("rowAction cleanup with nothing to free", R.rowAction(c("cleanup"), { key: "trash" }), null)
+// --- Rows: disk ----------------------------------------------------------------
+const d = { tab: "disk" }
+const snap = { config: "root", number: 12, keep: "", date: "2026-11-01 10:00:00", bytes: 3 * 1048576, description: "before update" }
+const file = { path: "/home/u/Videos/b.mkv", name: "b.mkv", dir: "/home/u/Videos", bytes: 2 * 1073741824, mtime: 0 }
+eq("disk chips", R.chipsForTab("disk").map(x => x.key), ["snapshots", "files", "huge"])
+eq("bigFileMin", [R.bigFileMin("files"), R.bigFileMin("huge"), R.bigFileMin("x")], [100, 1024, 100])
+eq("diskItems: no snapper, nothing", R.diskItems("snapshots", { snapperReady: false }), [])
+eq("diskItems: snapper, not read yet: the read row", R.diskItems("snapshots", { snapperReady: true, snapshotsLoaded: false }).map(x => x.kind), ["load"])
+eq("diskItems: read", R.diskItems("snapshots", { snapperReady: true, snapshotsLoaded: true, snapshots: [snap] }), [snap])
+eq("diskItems: files", R.diskItems("huge", { bigFiles: [file] }), [file])
+eq("disk rowKey", [R.rowKey("disk", "snapshots", snap), R.rowKey("disk", "files", file), R.rowKey("disk", "snapshots", R.SNAPSHOTS_LOAD_ROW)],
+  ["disk:snapshot:root:12", "disk:file:/home/u/Videos/b.mkv", "disk:load"])
+eq("snapshot texts", [R.snapshotTitle(snap), R.snapshotTitle(Object.assign({}, snap, { config: "home" })), R.snapshotSubtitle(snap), R.snapshotSubtitle(Object.assign({}, snap, { bytes: -1, description: "" }))],
+  ["Snapshot 12", "Snapshot 12 · home", "2026-11-01 10:00:00 · 3.0 MiB · before update", "2026-11-01 10:00:00 · size unknown"])
+eq("snapshot armed text", R.snapshotArmedText(snap), "Deletes snapshot 12 for good (needs password) — again to confirm")
+eq("file subtitle", R.fileSubtitle(file), "2.00 GiB · changed unknown · ~/Videos")
+eq("file armed text", R.fileArmedText(), "Moves it to Trash, restore it from there — again to confirm")
+eq("disk: kept snapshots have no action", ["newest", "booted", "default", ""].map(k => R.rowActionAvailable(d, Object.assign({}, snap, { keep: k }))), [false, false, false, true])
+eq("disk: snapshot 0 has no action", [R.rowActionAvailable(d, Object.assign({}, snap, { number: 0 })), R.rowAction(d, Object.assign({}, snap, { number: 0 }))], [false, null])
+eq("disk: the read row runs without confirm, as no backend action", [R.runsWithoutConfirm(d, R.SNAPSHOTS_LOAD_ROW), R.runsWithoutConfirm(d, snap), R.rowAction(d, R.SNAPSHOTS_LOAD_ROW)], [true, false, null])
+eq("disk rowAction snapshot", R.rowAction(d, snap), { args: ["snapshots-remove", "root", "12"], message: "Deleting snapshot 12…" })
+eq("disk rowAction kept snapshot", R.rowAction(d, Object.assign({}, snap, { keep: "newest" })), null)
+eq("disk rowAction file: Trash, never rm", R.rowAction(d, file), { args: ["bigfiles-trash", "/home/u/Videos/b.mkv"], message: "Moving b.mkv to Trash…" })
+eq("keyHints: o on a file list", R.keyHints(false, true, true).map(h => h[0]), ["Tab", "h l", "j k", "Enter", "o", "Esc"])
+eq("disk empty texts", [R.emptyText("disk", "snapshots").title, R.emptyText("disk", "huge").title], ["No snapper snapshots", "No files over 1 GiB"])
+const uiTexts = R.chipsForTab("disk").map(x => x.label).concat([R.snapshotSubtitle(R.SNAPSHOTS_LOAD_ROW), R.emptyText("disk", "snapshots").subtitle, R.emptyText("disk", "files").subtitle, R.fileArmedText(), R.snapshotArmedText(snap)])
+eq("disk texts end without a period", uiTexts.filter(s => /\.$/.test(s)), [])
+
 eq("rowAction unknown tab", R.rowAction(c("nope"), { name: "x" }), null)
 
 done()

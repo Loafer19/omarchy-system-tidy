@@ -9,7 +9,8 @@ var TABS = [
   { key: "packages", label: "Packages" },
   { key: "cleanup", label: "Cleanup" },
   { key: "startup", label: "Startup" },
-  { key: "launchers", label: "Launchers" }
+  { key: "launchers", label: "Launchers" },
+  { key: "disk", label: "Disk" }
 ]
 
 var CHIPS = {
@@ -26,10 +27,19 @@ var CHIPS = {
   launchers: [
     { key: "webapps", label: "Web Apps" },
     { key: "tuis", label: "TUIs" }
+  ],
+  disk: [
+    { key: "snapshots", label: "Snapshots" },
+    { key: "files", label: "Over 100 MiB" },
+    { key: "huge", label: "Over 1 GiB" }
   ]
 }
 
-var DEFAULT_FILTERS = { packages: "extra", startup: "autostart", launchers: "webapps" }
+var DEFAULT_FILTERS = { packages: "extra", startup: "autostart", launchers: "webapps", disk: "snapshots" }
+
+// Size floor (MiB) of each large-file chip.
+var BIGFILE_MIN = { files: 100, huge: 1024 }
+function bigFileMin(filter) { return BIGFILE_MIN[filter] || 100 }
 
 function chipsForTab(tab) { return CHIPS[tab] || [] }
 
@@ -67,11 +77,14 @@ function cleanupLabel(key) {
   return key
 }
 
-function keyHints(armed, hasFilters) {
+// folder: the list has files whose folder o opens.
+function keyHints(armed, hasFilters, folder) {
   if (armed) return [["Enter", "confirm"], ["Esc", "cancel"]]
   var h = [["Tab", "tabs"]]
   if (hasFilters) h.push(["h l", "filters"])
-  h.push(["j k", "rows"], ["Enter", "act"], ["Esc", "close"])
+  h.push(["j k", "rows"], ["Enter", "act"])
+  if (folder) h.push(["o", "folder"])
+  h.push(["Esc", "close"])
   return h
 }
 
@@ -82,6 +95,11 @@ function rowKey(tab, packagesFilter, item) {
   if (!item) return ""
   if (tab === "packages") return "packages:" + packagesFilter + ":" + (item.path || item.id || item.name)
   if (tab === "cleanup") return "cleanup:" + item.key
+  if (tab === "disk") {
+    if (item.kind === "load") return "disk:load"
+    if (item.path) return "disk:file:" + item.path
+    return "disk:snapshot:" + item.config + ":" + item.number
+  }
   return tab + ":" + (item.kind || "") + ":" + item.name
 }
 
@@ -103,6 +121,21 @@ function launchersItems(filter, tuis, webapps) {
   return webapps.map(function(w) { return { name: w.name, kind: "webapp" } })
 }
 
+// Disk › Snapshots before they are read (that needs the password): one row
+// that reads them. Without snapper: nothing.
+var SNAPSHOTS_LOAD_ROW = { kind: "load", name: "Read snapshots" }
+
+// lists: { snapperReady, snapshotsLoaded, snapshots, bigFiles }
+function diskItems(filter, lists) {
+  var l = lists || {}
+  if (filter === "files" || filter === "huge") return l.bigFiles || []
+  if (!l.snapperReady) return []
+  if (!l.snapshotsLoaded) return [SNAPSHOTS_LOAD_ROW]
+  return l.snapshots || []
+}
+
+function isFileFilter(filter) { return filter === "files" || filter === "huge" }
+
 // ---------------------------------------------------------------- texts
 
 function emptyText(tab, filter) {
@@ -115,6 +148,10 @@ function emptyText(tab, filter) {
   if (tab === "startup") {
     if (filter === "services") return { title: "No user-added systemd services found", subtitle: "Only units in ~/.config/systemd/user are listed" }
     return { title: "No autostart entries found", subtitle: "" }
+  }
+  if (tab === "disk") {
+    if (filter === "snapshots") return { title: "No snapper snapshots", subtitle: "Snapper is not installed or has no config, or only the running system is there" }
+    return { title: "No files over " + (filter === "huge" ? "1 GiB" : "100 MiB"), subtitle: "Your home folder, without hidden folders, .git and node_modules" }
   }
   if (tab === "launchers") {
     if (filter === "tuis") return { title: "No TUI launchers found", subtitle: "TUIs added with Install › TUI show up here" }
@@ -166,6 +203,30 @@ function cleanupSubtitle(row, loaded, status) {
   return note !== "" ? size + " · " + note : size
 }
 
+function snapshotTitle(item) {
+  if (item.kind === "load") return item.name
+  return "Snapshot " + item.number + (item.config !== "root" ? " · " + item.config : "")
+}
+
+function snapshotSubtitle(item) {
+  if (item.kind === "load") return "Snapper keeps them root-only, so this asks for your password"
+  var parts = [item.date || "no date", item.bytes >= 0 ? Model.formatMib(item.bytes / (1024 * 1024)) : "size unknown"]
+  if (item.description) parts.push(item.description)
+  return parts.join(" · ")
+}
+
+function snapshotArmedText(item) {
+  return confirmHint("Deletes snapshot " + item.number + " for good (needs password)")
+}
+
+function fileSubtitle(item) {
+  return Model.formatMib(item.bytes / (1024 * 1024)) + " · changed " + Model.formatDay(item.mtime) + " · " + Model.homePath(item.dir)
+}
+
+function fileArmedText() {
+  return confirmHint("Moves it to Trash, restore it from there")
+}
+
 function cleanupArmedText(row) {
   return confirmHint(row.warn || ("Deletes " + row.label.toLowerCase()))
 }
@@ -178,12 +239,14 @@ function rowActionAvailable(ctx, item) {
     return !item.protected
   if (ctx.tab === "startup") return item.status === "enabled" || item.status === "disabled"
   if (ctx.tab === "cleanup") return ctx.cleanupLoaded && cleanupMb(ctx.cleanupStatus, item.key) > 0
+  if (ctx.tab === "disk") return item.kind === "load" || !!item.path || (item.number > 0 && !item.keep)
   return true
 }
 
 // Re-enabling a startup item is harmless and undoable: it skips the confirm.
+// Reading the snapshots only reads: no confirm either.
 function runsWithoutConfirm(ctx, item) {
-  return ctx.tab === "startup" && item.status === "disabled"
+  return (ctx.tab === "startup" && item.status === "disabled") || (ctx.tab === "disk" && item.kind === "load")
 }
 
 function startupEnableAction(item) {
@@ -209,6 +272,12 @@ function rowAction(ctx, item) {
     }
     if (item.status === "disabled") return startupEnableAction(item)
     return null
+  }
+  if (ctx.tab === "disk") {
+    if (item.kind === "load") return null
+    if (item.path) return { args: ["bigfiles-trash", item.path], message: "Moving " + item.name + " to Trash…" }
+    if (item.keep || !(item.number > 0)) return null
+    return { args: ["snapshots-remove", item.config, String(item.number)], message: "Deleting snapshot " + item.number + "…" }
   }
   if (ctx.tab === "cleanup") {
     if (cleanupMb(ctx.cleanupStatus, item.key) <= 0) return null

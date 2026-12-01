@@ -23,6 +23,20 @@ Bar widget that audits clutter and cleans it from one panel.
   **Services** (`~/.config/systemd/user/` only). Disable and Enable both work;
   systemd changes apply right away (`--now`).
 - **Launchers** — Web Apps and TUIs added with `omarchy webapp|tui install`.
+- **Disk**
+  - **Snapshots** — snapper snapshots of every config, newest first, with
+    date, size (when btrfs quotas are on) and description. Snapper keeps
+    them root-only, so the list stays closed until you pick **Read
+    snapshots** (one password prompt, read-only). Delete runs
+    `snapper delete` through pkexec after the usual two-step confirm.
+  - **Over 100 MiB** / **Over 1 GiB** — the largest files in your home
+    folder (200 at most). Trash moves one to the Trash with `gio trash`, so
+    it can be restored; nothing is deleted. A click on the row or **o**
+    opens its folder.
+
+![Disk › Snapshots](docs/snapshots.png)
+
+![Disk › Large files](docs/large-files.png)
 
 ## What each cleanup removes
 
@@ -55,6 +69,16 @@ Bar widget that audits clutter and cleans it from one panel.
   vulkan), Hyprland/uwsm/Quickshell, networking, display managers and
   PipeWire. It lives in `PROTECTED_RE` in `scripts/backend.sh` (mirrored in
   `Model.js`; a test keeps them identical).
+- Snapshots that are always kept, with a badge and no Delete button: the
+  newest one of each config, the active (mounted) and default ones, the one
+  the system booted from (`rootflags=subvol=…/.snapshots/N/snapshot`) and
+  snapshot 0, the running system. `backend.sh snapshots-remove` reads the
+  list again as root and refuses them too.
+- The large-file finder skips every hidden folder and file right in your
+  home folder (caches, Trash, app config and state, agent sessions and
+  logins, package and tool stores), game installs (`~/Games`, Steam
+  `steamapps`), `.git` and `node_modules` anywhere, and other filesystems; it never follows symlinks. `bigfiles-trash` only takes
+  a regular file inside that set and only calls `gio trash`.
 - Startup refuses to edit symlinked entries and never deletes vendor
   `.desktop` files — it writes a `Hidden=true` override in
   `~/.config/autostart` instead.
@@ -62,15 +86,16 @@ Bar widget that audits clutter and cleans it from one panel.
 ## Keys
 
 **Tab** tabs · **h/l** filters · **j/k** rows · **Enter** act / confirm ·
-**Esc** cancel / close. The footer always shows the keys that apply now.
+**o** open the folder (large files) · **Esc** cancel / close. The footer always shows the keys that apply now.
 
 ## Requirements
 
 - Omarchy (Quickshell bar)
 - `pacman-contrib` (paccache, pacdiff) and `expac` (package sizes)
-- Optional: `docker`, `mise`
-- Package and pacnew removal, pacman cache, coredumps and journal go through
-  `pkexec`.
+- Optional: `docker`, `mise`; `snapper` and `jq` for Disk › Snapshots,
+  `gio` (glib2) and `xdg-open` for large files
+- Package and pacnew removal, pacman cache, coredumps, journal and
+  snapshots (reading and deleting) go through `pkexec`.
 
 ## Open from a keybinding
 

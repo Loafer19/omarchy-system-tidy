@@ -25,6 +25,9 @@ Panel {
   property string packagesFilter: Rows.DEFAULT_FILTERS.packages
   property string startupFilter: Rows.DEFAULT_FILTERS.startup
   property string launchersFilter: Rows.DEFAULT_FILTERS.launchers
+  property string diskFilter: Rows.DEFAULT_FILTERS.disk
+  // args of the running action (snapshots-remove drops its row when done).
+  property var runningArgs: []
   property bool busy: false
 
   // Two-step confirm: the first Enter/click arms a row (by stable key), the
@@ -46,16 +49,22 @@ Panel {
 
   readonly property var tabs: Rows.TABS
   readonly property var activeFilterChips: Rows.chipsForTab(root.activeTab)
-  readonly property var keyHints: Rows.keyHints(root.armedKey !== "", root.activeFilterChips.length > 0)
+  readonly property bool fileList: root.activeTab === "disk" && Rows.isFileFilter(root.diskFilter) && root.diskItems.length > 0
+  readonly property var keyHints: Rows.keyHints(root.armedKey !== "", root.activeFilterChips.length > 0, root.fileList)
 
   readonly property var startupItems: Rows.startupItems(root.startupFilter, backendLists.systemdUnits, backendLists.autostartItems)
   readonly property var launchersItems: Rows.launchersItems(root.launchersFilter, backendLists.tuis, backendLists.webapps)
+  readonly property var diskItems: Rows.diskItems(root.diskFilter, {
+    snapperReady: backendLists.snapperReady, snapshotsLoaded: backendLists.snapshotsLoaded,
+    snapshots: backendLists.snapshots, bigFiles: backendLists.bigFiles
+  })
 
   readonly property var activeListItems: {
     if (root.activeTab === "packages") return backendLists.packagesFor(root.packagesFilter)
     if (root.activeTab === "cleanup") return Rows.CLEANUP_ROWS
     if (root.activeTab === "startup") return root.startupItems
     if (root.activeTab === "launchers") return root.launchersItems
+    if (root.activeTab === "disk") return root.diskItems
     return []
   }
 
@@ -70,8 +79,13 @@ Panel {
   Tidy.Backend {
     id: backendLists
     onActionFailedWith: function(text) { root.statusText = text; root.statusKind = "error" }
+    onSnapshotsFailed: footer.flash("Snapshots not read", "error")
+    onSnapshotsRead: function(count) { footer.flash(count === 1 ? "Done · 1 snapshot" : "Done · " + count + " snapshots", "done") }
     onActionExited: function(exitCode) {
       root.busy = false
+      var args = root.runningArgs
+      root.runningArgs = []
+      if (exitCode === 0 && args[0] === "snapshots-remove") backendLists.dropSnapshot(args[1], parseInt(args[2], 10))
       Qt.callLater(function() {
         // flash() clears it after 2.5 s (done) / 6 s (error).
         if (exitCode === 0) footer.flash(backendLists.lastOut !== "" ? "Done · " + backendLists.lastOut : "Done", "done")
@@ -179,7 +193,8 @@ Panel {
     if (!Rows.rowActionAvailable(ctx, item)) return
     if (Rows.runsWithoutConfirm(ctx, item)) {
       root.disarm()
-      root.runCommand(Rows.startupEnableAction(item))
+      if (item.kind === "load") root.readSnapshots()
+      else root.runCommand(Rows.startupEnableAction(item))
       return
     }
     var key = Rows.rowKey(root.activeTab, root.packagesFilter, item)
@@ -193,9 +208,25 @@ Panel {
     if (action) root.runAction(action.args, action.message)
   }
 
+  // Read-only, but snapper asks for the password.
+  function readSnapshots() {
+    if (root.busy || backendLists.snapshotsLoading) return
+    footer.flash("Reading snapshots…", "progress")
+    backendLists.loadSnapshots()
+  }
+
+  // o / a click on a large file: its folder in the file manager.
+  function openFolderAt(index) {
+    if (!root.fileList || index < 0 || index >= root.diskItems.length) return
+    var item = root.diskItems[index]
+    backendLists.openFolder(item.path)
+    footer.flash("Opening " + Model.homePath(item.dir), "done")
+  }
+
   function runAction(args, message) {
     if (root.busy) return
     root.busy = true
+    root.runningArgs = args
     footer.flash(message, "progress")
     backendLists.run(args)
   }
@@ -206,11 +237,13 @@ Panel {
     if (tab === "packages") return root.packagesFilter
     if (tab === "startup") return root.startupFilter
     if (tab === "launchers") return root.launchersFilter
+    if (tab === "disk") return root.diskFilter
     return ""
   }
 
-  // Switches the active tab's filter (tabs without chips have none). Only
-  // Packages loads per filter; the other tabs load both lists up front.
+  // Switches the active tab's filter (tabs without chips have none).
+  // Packages and Disk load per filter; the other tabs load both lists up
+  // front.
   function applyFilterKey(key) {
     var tab = root.activeTab
     if (Rows.chipsForTab(tab).length === 0) return
@@ -218,9 +251,11 @@ Panel {
     if (root.filterFor(tab) === key) return
     if (tab === "packages") root.packagesFilter = key
     else if (tab === "startup") root.startupFilter = key
+    else if (tab === "disk") root.diskFilter = key
     else root.launchersFilter = key
     if (root.focusSection === "rows") root.selectedIndex = 0
     if (tab === "packages") backendLists.refreshPackages(key)
+    if (tab === "disk") backendLists.refreshDisk(key, Rows.bigFileMin(key))
   }
 
   // A chip click: switch the filter and put the cursor on that chip.
@@ -234,6 +269,7 @@ Panel {
     else if (root.activeTab === "launchers") backendLists.refreshLaunchers()
     else if (root.activeTab === "startup") backendLists.refreshStartup()
     else if (root.activeTab === "cleanup") backendLists.refreshCleanup()
+    else if (root.activeTab === "disk") backendLists.refreshDisk(root.diskFilter, Rows.bigFileMin(root.diskFilter))
   }
 
   onActiveTabChanged: {
@@ -278,6 +314,9 @@ Panel {
       onTabRequested: function(direction) { root.cycleTab(direction) }
       onMoveRequested: function(dx, dy) { root.moveCursor(dx, dy) }
       onActivateRequested: root.activateCursor()
+      onTextKey: function(text, modifiers) {
+        if (text === "o" && root.focusSection === "rows") root.openFolderAt(root.selectedIndex)
+      }
 
       Column {
         id: header
@@ -316,6 +355,8 @@ Panel {
         packagesFilter: root.packagesFilter
         startupFilter: root.startupFilter
         launchersFilter: root.launchersFilter
+        diskFilter: root.diskFilter
+        diskItems: root.diskItems
         startupItems: root.startupItems
         launchersItems: root.launchersItems
         busy: root.busy
@@ -325,6 +366,10 @@ Panel {
         onRowActivated: function(index, item) {
           root.setRowCursor(index)
           root.requestRowAction(item)
+        }
+        onFolderRequested: function(index, item) {
+          root.setRowCursor(index)
+          root.openFolderAt(index)
         }
         onChipSelected: function(key) { root.selectFilter(key) }
         onChipHovered: function(index) { root.setChipCursor("filters", index) }

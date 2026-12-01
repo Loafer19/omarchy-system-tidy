@@ -56,4 +56,13 @@ eq("lastUserLine: last tagged line, tag stripped", M.lastUserLine("noise\ntidy: 
 eq("lastUserLine: nothing tagged", [M.lastUserLine("plain\n"), M.lastUserLine(""), M.lastUserLine(null)], ["", "", ""])
 eq("formatBytes", [M.formatBytes(5), M.formatBytes(5203), M.formatBytes(3 * 1048576), M.formatBytes("")], ["5 B", "5.1 KiB", "3.00 MiB", "0 B"])
 
+// --- disk ------------------------------------------------------------------
+const snaps = M.parseSnapshots("root\t3\t2026-11-01 10:00:00\t1048576\t\tbefore update\nroot\t7\t2026-11-05 10:00:00\t-1\tnewest\tlatest\nhome\t2\t\t5\t\t\nroot\tx\t\t\t\t\n")
+eq("parseSnapshots: per config, newest first, junk dropped", snaps.map(s => s.config + s.number), ["home2", "root7", "root3"])
+eq("parseSnapshots fields", [snaps[1].keep, snaps[1].bytes, snaps[2].description, snaps[2].keep], ["newest", -1, "before update", ""])
+const files = M.parseBigFiles("100\t1700000000\t/home/u/a.iso\n300\t1700000000\t/home/u/Videos/b.mkv\nbad line\n")
+eq("parseBigFiles: biggest first, name and folder", files.map(f => [f.name, f.dir]), [["b.mkv", "/home/u/Videos"], ["a.iso", "/home/u"]])
+eq("formatDay", [M.formatDay(0), /^\d{4}-\d\d-\d\d$/.test(M.formatDay(1700000000))], ["unknown", true])
+eq("homePath", [M.homePath("/home/yoyo/Downloads"), M.homePath("/srv/x")], ["~/Downloads", "/srv/x"])
+
 done()

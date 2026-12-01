@@ -30,6 +30,15 @@ Item {
   property var cleanupStatus: ({ pacman: 0, coredump: 0, trash: 0, docker: 0, browser: 0, aur: 0, dev: 0, agents: 0, mise: 0, journal: 0 })
   property bool cleanupLoading: false
   property bool cleanupLoaded: false
+  // Disk: snapper set up (an unprivileged list-configs), its snapshots once
+  // read (that asks for the password), and the large-file scan.
+  property bool snapperReady: false
+  property var snapshots: []
+  property bool snapshotsLoaded: false
+  property bool snapshotsLoading: false
+  property var bigFiles: []
+  property bool bigFilesLoading: false
+  property int bigFilesMin: 0
 
   // Last "tidy: " line of the running/finished action (see Model.lastUserLine).
   readonly property string lastOut: actionProc.lastOut
@@ -38,6 +47,9 @@ Item {
   // still be arriving at exit: read lastOut later (Qt.callLater), not here.
   signal actionFailedWith(string text)
   signal actionExited(int exitCode)
+  // snapshots-list failed or the password prompt was cancelled.
+  signal snapshotsFailed()
+  signal snapshotsRead(int count)
 
   function packagesFor(filter) {
     if (filter === "pacnew") return root.pacnewFiles
@@ -89,6 +101,42 @@ Item {
   function refreshCleanup() {
     root.cleanupLoading = true
     cleanupProc.running = true
+  }
+
+  function diskLoadingFor(filter) {
+    if (filter === "snapshots") return root.snapshotsLoading
+    return root.bigFilesLoading
+  }
+
+  // Snapshots: only the config check; the list stays as read until asked
+  // again (each read asks for the password). Files: scan $HOME again.
+  function refreshDisk(filter, minMib) {
+    if (filter === "snapshots") {
+      snapConfigsProc.running = true
+      return
+    }
+    if (root.bigFilesMin !== minMib) root.bigFiles = []
+    root.bigFilesMin = minMib
+    root.bigFilesLoading = true
+    bigFilesProc.command = ["bash", root.backendPath, "bigfiles-list", String(minMib)]
+    bigFilesProc.running = true
+  }
+
+  function loadSnapshots() {
+    if (snapshotsProc.running) return
+    root.snapshotsLoading = true
+    snapshotsProc.running = true
+  }
+
+  // After a delete: drop the row instead of reading again (another password).
+  function dropSnapshot(config, number) {
+    root.snapshots = root.snapshots.filter(function(s) { return !(s.config === config && s.number === number) })
+  }
+
+  function openFolder(path) {
+    if (!path) return
+    openProc.command = ["bash", root.backendPath, "bigfiles-open", path]
+    openProc.running = true
   }
 
   function run(args) {
@@ -230,6 +278,56 @@ Item {
       root.cleanupLoaded = true
     }
   }
+
+  ListProcess {
+    id: snapConfigsProc
+    backendPath: root.backendPath
+    verb: "snapshots-configs"
+    onFinished: function(text) {
+      root.snapperReady = String(text || "").trim() !== ""
+      if (!root.snapperReady) {
+        root.snapshots = []
+        root.snapshotsLoaded = false
+      }
+    }
+  }
+
+  // Not a ListProcess: a cancelled password prompt must not look like "no
+  // snapshots", so the exit code decides whether the list counts as read.
+  Process {
+    id: snapshotsProc
+    property string out: ""
+    command: ["bash", root.backendPath, "snapshots-list"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: snapshotsProc.out = text
+    }
+    onExited: function(exitCode) {
+      Qt.callLater(function() {
+        if (exitCode === 0) {
+          root.snapshots = Model.parseSnapshots(snapshotsProc.out)
+          root.snapshotsLoaded = true
+          root.snapshotsRead(root.snapshots.length)
+        } else {
+          root.snapshotsFailed()
+        }
+        root.snapshotsLoading = false
+      })
+    }
+  }
+
+  Process {
+    id: bigFilesProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.bigFiles = Model.parseBigFiles(text)
+        root.bigFilesLoading = false
+      }
+    }
+  }
+
+  Process { id: openProc }
 
   Process {
     id: actionProc

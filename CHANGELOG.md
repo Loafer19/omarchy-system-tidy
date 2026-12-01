@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.6.0
+
+New **Disk** tab:
+
+- **Snapshots**: snapper snapshots of every config, newest first, with date, size (btrfs quotas) and description. Snapper is detected without root (`snapshots-configs`); the list itself needs root, so it is read only when you pick **Read snapshots** (one pkexec prompt, `snapper --jsonout list -a`; a cancelled prompt keeps the row). Delete is the usual two-step confirm, then `snapshots-remove CONFIG N`: the number is checked, the list is read again as root and the delete refused for kept snapshots, then `snapper delete`. Kept, with a badge and no button: the newest of each config, the active and default ones, the one booted from (`rootflags=subvol=…/.snapshots/N/snapshot`) and snapshot 0. After a delete the row goes without asking for the password again.
+- **Over 100 MiB** / **Over 1 GiB**: the largest files in `$HOME` (`bigfiles-list MIN_MIB`, 200 at most, one filesystem), skipping hidden folders and files right in `$HOME`, game installs (`~/Games`, `steamapps`), `.git` and `node_modules`. Trash moves the file with `gio trash` (restore it from the Trash); there is no hard delete. A click on the row or **o** opens its folder (`bigfiles-open`, `xdg-open`). Both refuse symlinks, anything outside `$HOME` and the skipped places.
+- Footer shows **o** folder on file lists.
+- Previews: `docs/snapshots.png` and `docs/large-files.png` (made-up data from `tests/preview/backend.sh`; `PREVIEW_FILTER` picks the chip).
+- Tests: backend fixtures with stubbed `snapper`, `pkexec` (running the root script against the stubs), `gio`, `xdg-open`; parsers, rows, keys and texts in `tests/model.test.js` and `tests/ui.test.js`.
+
 ## v1.5.0
 
 Omarchy 4.6:

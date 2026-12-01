@@ -11,6 +11,7 @@ ShellRoot {
   id: shell
   property string tab: Quickshell.env("PREVIEW_TAB") || "cleanup"
   property string out: Quickshell.env("PREVIEW_OUT") || ""
+  property string filter: Quickshell.env("PREVIEW_FILTER") || ""
 
   QtObject {
     id: fakeBar
@@ -35,7 +36,13 @@ ShellRoot {
 
   Timer {
     interval: 1200; running: true
-    onTriggered: { panel.open(); panel.activeTab = shell.tab; grab.start() }
+    onTriggered: {
+      panel.open()
+      panel.activeTab = shell.tab
+      if (shell.filter !== "") panel.applyFilterKey(shell.filter)
+      if (shell.filter === "snapshots") panel.readSnapshots()
+      grab.start()
+    }
   }
   Timer {
     id: grab; interval: 1500

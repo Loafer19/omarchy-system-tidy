@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "yoyo.system-tidy",
   "name": "System Tidy",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "author": "yoyo",
   "license": "MIT",
-  "description": "See what's cluttering your Omarchy system — added packages, agent CLIs, caches, startup items, and Web App/TUI launchers — and clean them from one panel",
+  "description": "See what's cluttering your Omarchy system — added packages, agent CLIs, caches, startup items, Web App/TUI launchers, snapper snapshots and large files — and clean them from one panel",
   "keepLoaded": true,
   "kinds": [
     "service",
@@ -17,7 +17,7 @@
   },
   "barWidget": {
     "displayName": "System Tidy",
-    "description": "Cleanup panel for packages, agent CLIs, caches, startup, and launchers",
+    "description": "Cleanup panel for packages, agent CLIs, caches, startup, launchers, snapshots and large files",
     "category": "System",
     "allowMultiple": false,
     "defaultSection": "right"
