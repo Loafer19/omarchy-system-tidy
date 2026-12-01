@@ -40,6 +40,10 @@ BarWidget {
     if ("hostWidget" in target) target.hostWidget = root
   }
 
+  // Left or right bars (root.bar.vertical, 4.5+): BarIconButton takes the
+  // bar's width and one icon slot of height there, and this button has no
+  // label to hide, so nothing else changes.
+  readonly property bool verticalBar: root.bar ? root.bar.vertical === true : false // qmllint disable missing-property
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 

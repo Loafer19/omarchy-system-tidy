@@ -13,8 +13,10 @@ Bar widget that audits clutter and cleans it from one panel.
   - **Orphans** — dependencies nothing needs any more (`pacman -Qdtq`).
   - **Pacnew** — `.pacnew`/`.pacsave`/`.pacorig` files under `/etc`. Merge
     them with `pacdiff` first; Remove only deletes the leftover file.
-  - **Agent CLIs** — agent tools installed through mise (Claude Code, Codex,
-    Grok, …). Remove drops the tool; its history stays.
+  - **Agent CLIs** — coding agents Omarchy installs (Pi, Claude Code, Codex,
+    Grok, …): packages on Omarchy 4.6 (`claude-code`, `openai-codex`, …,
+    removed with `pacman -Rns` after a snapshot), mise tools on 4.5 and
+    older. Remove drops the tool and its launcher; sign-ins and history stay.
 - **Cleanup** — see the table below. Sizes are what Clean would actually
   free; the footer shows the total.
 - **Startup** — **Autostart** `.desktop` entries (user and system) and user

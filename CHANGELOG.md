@@ -1,8 +1,14 @@
 # Changelog
 
-## Unreleased
+## v1.5.0
 
-Changed:
+Omarchy 4.6:
+
+- Agent CLIs: Omarchy 4.6 installs coding agents as packages (`claude-code`, `openai-codex`, `pi-coding-agent`, …). They are listed with their installed size and removed with `pacman -Rns` through pkexec after a snapshot, like any package, then their launcher goes and Omarchy's account dispatcher is refreshed. The package name comes from `omarchy-install-ai-cli --package` when it is there, else from the plugin's table. mise installs (4.5 and older) work as before. New in the list: Cursor CLI, Muse Code, Kimi, Qwen Code, DeepSeek Harness, MiniMax Code, Freebuff, Kilo, Devin CLI and Amp.
+- Protected packages: `owe` (4.6 draws the desktop background and the lock screen's frames with it). Omarchy's own apps (`folio`, `omaview`, `plain`, `omawrite`, `signed`, `hype`, …) come with Omarchy, so the package list already leaves them out; removing one leaves a working system, so they are not protected.
+- Vertical bars: the bar widget says it handles them (`bar.vertical`); the icon button already sizes itself there. Clears the marketplace warning `bar-widget-no-vertical-support`.
+
+Also:
 
 - The bar widget defaults to the right section (`barWidget.defaultSection`),
   like Throttle and Notification Center.

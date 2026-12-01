@@ -114,6 +114,8 @@ eq("packageSubtitle pacnew", R.packageSubtitle("pacnew", { bytes: 5203, path: "/
 eq("packageSubtitle agents", R.packageSubtitle("agents", { sizeMb: 50, detail: "~/.local/bin/codex" }), "50.0 MiB · ~/.local/bin/codex")
 eq("packageArmedText", ["extra", "pacnew", "agents"].map(f => R.packageArmedText(f, { name: "codex" })),
   ["pacman -Rns codex after a snapshot — again to confirm", "Deletes it — merge first with sudo pacdiff — again to confirm", "Uninstalls codex (mise + stub) — again to confirm"])
+eq("packageArmedText: an agent installed as a package (Omarchy 4.6)", R.packageArmedText("agents", { name: "Codex", detail: "package" }),
+  "Uninstalls Codex (pacman -Rns after a snapshot) — again to confirm")
 eq("startupSubtitle", [R.startupSubtitle({ kind: "systemd", detail: "timer", status: "disabled" }), R.startupSubtitle({ kind: "autostart", detail: "/home/yoyo/.config/autostart", status: "enabled" })],
   ["disabled · timer · ~/.config/systemd/user", "enabled · ~/.config/autostart"])
 eq("startupArmedText", [R.startupArmedText({ kind: "systemd", warning: "" }), R.startupArmedText({ kind: "autostart", warning: "" }), R.startupArmedText({ kind: "autostart", warning: "breaks X" })],

@@ -109,7 +109,7 @@ function emptyText(tab, filter) {
   if (tab === "packages") {
     if (filter === "orphans") return { title: "No orphaned packages", subtitle: "Nothing is left over from removed software" }
     if (filter === "pacnew") return { title: "No .pacnew/.pacsave/.pacorig files found", subtitle: "No config updates are waiting to be merged" }
-    if (filter === "agents") return { title: "No agent CLIs installed", subtitle: "Agent CLIs installed through mise show up here" }
+    if (filter === "agents") return { title: "No agent CLIs installed", subtitle: "Agent CLIs from Omarchy's packages or mise show up here" }
     return { title: "No packages beyond the Omarchy defaults", subtitle: "Everything explicitly installed is part of Omarchy" }
   }
   if (tab === "startup") {
@@ -137,7 +137,7 @@ function packageSubtitle(filter, item) {
 
 function packageArmedText(filter, item) {
   return confirmHint(filter === "pacnew" ? "Deletes it — merge first with sudo pacdiff"
-    : filter === "agents" ? "Uninstalls " + item.name + " (mise + stub)"
+    : filter === "agents" ? "Uninstalls " + item.name + (item.detail === "package" ? " (pacman -Rns after a snapshot)" : " (mise + stub)")
     : "pacman -Rns " + item.name + " after a snapshot")
 }
 

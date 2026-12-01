@@ -34,6 +34,7 @@ case "$1" in
   -Qtdq) cat "$FX/orphans" 2>/dev/null; [ -s "$FX/orphans" ] || exit 1 ;;
   -Ql) exit 0 ;;
   -Qq) cat "$FX/explicit" ;;
+  -Q) grep -qx -- "$2" "$FX/explicit" || exit 1 ;;
 esac'
 stub expac 'shift 2; fmt=$1; shift; for p in "$@"; do s=$(grep -P "^$p\t" "$FX/sizes" | cut -f2); s=${s:-0.00 MiB}; if [ "$fmt" = "%n\t%m" ] || [ "$fmt" = "%n\\t%m" ]; then printf "%s\t%s\n" "$p" "$s"; else echo "$s"; fi; done'
 stub pkexec
@@ -48,6 +49,7 @@ stub mise
 stub journalctl 'cat "$FX/journal" 2>/dev/null'
 stub omarchy
 stub omarchy-tui-remove
+stub omarchy-agent-account-dispatch
 stub pgrep 'for n in $(cat "$FX/running" 2>/dev/null); do [ "${!#}" = "$n" ] && exit 0; done; exit 1'
 stub sudo 'echo "sudo must never be called" >&2; exit 99'
 
@@ -76,7 +78,7 @@ expect "sizes from one expac call" "$(awk -F'\t' '$1=="steam"||$1=="cmake"{print
 expect "install date: exact name, last install" "$(awk -F'\t' '$1=="steam"{print $3}' <<<"$list")" "2026-01-02"
 expect "unknown date" "$(awk -F'\t' '$1=="cmake"{print $3}' <<<"$list")" "unknown"
 expect "user apps not protected" "$(awk -F'\t' '$5==""{printf "%s ", $1}' <<<"$list")" "cmake linux-wifi-hotspot steam "
-for p in sudo omarchy amd-ucode linux mkinitcpio limine nvidia-dkms base; do
+for p in sudo omarchy amd-ucode linux mkinitcpio limine nvidia-dkms base owe omarchy-dev; do
   reset_calls
   rc=0; err=$(B packages-remove cmake "$p" 2>&1) || rc=$?
   expect "remove refuses $p (rc 2, no pkexec)" "$rc:$(calls)" "2:"
@@ -123,6 +125,39 @@ expect "no skip message when idle" "$out" ""
 gone "codex tmp cleared when idle" "$HOME/.codex/tmp/t"
 exists "memories dir inside a cache dir kept" "$HOME/.codex/tmp/memories/keep"
 exists "codex memories still kept" "$HOME/.codex/memories_1.sqlite"
+
+echo "== agent CLIs"
+# claude: Omarchy 4.6's package; codex: a mise install (4.5); grok: a stub
+# left behind; cursor-agent: nothing.
+cp "$FX/explicit" "$FX/explicit.saved"
+echo claude-code >> "$FX/explicit"
+printf 'claude-code\t250.40 MiB\n' >> "$FX/sizes"
+mk "$HOME/.local/share/mise/installs/codex/1.0/bin/codex"
+mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.config/omarchy/defaults"
+: > "$HOME/.local/bin/grok"
+: > "$HOME/.local/share/applications/omarchy-agent-claude.desktop"
+echo claude > "$HOME/.config/omarchy/defaults/agent"
+list=$(B agents-list)
+expect "agent CLIs: package, mise and stub" "$list" "$(printf 'claude\tClaude Code\t250\tpackage\ncodex\tCodex\t2\tmise\ngrok\tGrok\t0\tstub only')"
+reset_calls; B agents-remove claude
+expect_has "package agent removed with pacman through pkexec" "$(calls)" "pkexec env PATH="
+expect_has "...naming its package" "$(calls)" " claude-code"
+expect_has "...and its account dispatcher refreshed" "$(calls)" "omarchy-agent-account-dispatch claude"
+gone "...its launcher removed" "$HOME/.local/share/applications/omarchy-agent-claude.desktop"
+gone "...and the default agent cleared" "$HOME/.config/omarchy/defaults/agent"
+reset_calls; B agents-remove codex
+expect_lacks "mise agent: no pacman" "$(calls)" "pkexec"
+expect_has "mise agent: mise unuse" "$(calls)" "mise unuse -g -y codex"
+reset_calls; B agents-remove cursor-agent
+expect "4.6-only agent not installed: only looked up" "$(calls)" "pacman -Q cursor-cli"
+# Omarchy's installer names the package when it is there.
+stub omarchy-install-ai-cli '[ "$1 $2" = "--package codex" ] && echo omarchy-codex-test'
+echo omarchy-codex-test >> "$FX/explicit"
+expect_has "package name from omarchy-install-ai-cli" "$(B agents-list)" "$(printf 'codex\tCodex\t0\tpackage')"
+reset_calls; expect "...still protected when it is a system package" "$(rc_of B agents-remove codex)" "1"
+expect_lacks "...so pacman never runs" "$(calls)" "pkexec"
+rm -f "$bin/omarchy-install-ai-cli"
+cp "$FX/explicit.saved" "$FX/explicit"
 
 
 # ---------------------------------------------------------------- sizes

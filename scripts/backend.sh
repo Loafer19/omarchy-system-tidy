@@ -9,9 +9,13 @@ OTHER_LIST="$ROOT/usr/share/omarchy/install/omarchy-other.packages"
 PACMAN_LOG="$ROOT/var/log/pacman.log"
 
 # Packages whose removal can leave the system unbootable, without sudo,
-# without snapshots or without a desktop. Never offered for removal and
+# without snapshots or without a desktop (owe: Omarchy 4.6 draws the desktop
+# background and the lock screen's frames with it). Omarchy's own apps
+# (folio, omaview, plain, omawrite, signed, ...) are not here: they come with
+# Omarchy, so the package list leaves them out, and removing one leaves a
+# working system. Never offered for removal and
 # refused by packages-remove even if asked directly.
-PROTECTED_RE='^(omarchy|omarchy-.+|omasnap|base|base-devel|filesystem|glibc|bash|coreutils|systemd|systemd-.+|dbus|dbus-.+|pacman|pacman-contrib|archlinux-keyring|expac|sudo|polkit|linux|linux-(lts|zen|hardened|rt)|linux(-lts|-zen|-hardened|-rt)?-headers|linux-firmware(-.+)?|.+-ucode|.+-dkms|dkms|mkinitcpio|mkinitcpio-.+|dracut|limine|limine-.+|grub|efibootmgr|snapper|snap-pac|btrfs-progs|cryptsetup|lvm2|plymouth|nvidia|nvidia-.+|lib32-nvidia-utils|mesa|lib32-mesa|vulkan-.+|hyprland|uwsm|quickshell|networkmanager|iwd|wpa_supplicant|greetd|sddm|pipewire|wireplumber)$'
+PROTECTED_RE='^(omarchy|omarchy-.+|omasnap|base|base-devel|filesystem|glibc|bash|coreutils|systemd|systemd-.+|dbus|dbus-.+|pacman|pacman-contrib|archlinux-keyring|expac|sudo|polkit|linux|linux-(lts|zen|hardened|rt)|linux(-lts|-zen|-hardened|-rt)?-headers|linux-firmware(-.+)?|.+-ucode|.+-dkms|dkms|mkinitcpio|mkinitcpio-.+|dracut|limine|limine-.+|grub|efibootmgr|snapper|snap-pac|btrfs-progs|cryptsetup|lvm2|plymouth|nvidia|nvidia-.+|lib32-nvidia-utils|mesa|lib32-mesa|vulkan-.+|hyprland|uwsm|quickshell|networkmanager|iwd|wpa_supplicant|greetd|sddm|pipewire|wireplumber|owe)$'
 
 is_protected_pkg() {
   [[ "$1" =~ $PROTECTED_RE ]]
@@ -443,20 +447,55 @@ journal_size_mb() {
   echo "${out:-0}"
 }
 
-# id|display|mise_pkg|stub|install_dirname — same set as omarchy-default-agent.
+# id|display|mise_pkg|stub|install_dirname|package — the agents
+# omarchy-default-agent knows. Omarchy 4.6 installs each as a package from its
+# repository (omarchy-install-ai-cli, which this table follows); 4.5 and older
+# used mise ("-": no mise build).
 agent_catalog() {
   cat <<'EOF'
-pi|Pi|pi|pi|pi
-omp|Oh My Pi|github:can1357/oh-my-pi|omp|github-can1357-oh-my-pi
-opencode|OpenCode|opencode|opencode|opencode
-ori|Ori|github:OpenRouterLabs/ori-releases|ori|github-OpenRouterLabs-ori-releases
-claude|Claude Code|claude|claude|claude
-codex|Codex|codex|codex|codex
-grok|Grok|npm:@xai-official/grok|grok|npm-xai-official-grok
-agy|Antigravity|antigravity-cli|agy|antigravity-cli
-copilot|GitHub Copilot|copilot|copilot|copilot
-crush|Crush|crush|crush|crush
+pi|Pi|pi|pi|pi|pi-coding-agent
+omp|Oh My Pi|github:can1357/oh-my-pi|omp|github-can1357-oh-my-pi|oh-my-pi
+opencode|OpenCode|opencode|opencode|opencode|opencode
+ori|Ori|github:OpenRouterLabs/ori-releases|ori|github-OpenRouterLabs-ori-releases|openrouter-ori
+claude|Claude Code|claude|claude|claude|claude-code
+codex|Codex|codex|codex|codex|openai-codex
+grok|Grok|npm:@xai-official/grok|grok|npm-xai-official-grok|grok-cli
+agy|Antigravity|antigravity-cli|agy|antigravity-cli|antigravity-cli
+copilot|GitHub Copilot|copilot|copilot|copilot|github-copilot-cli
+crush|Crush|crush|crush|crush|crush-bin
+cursor-agent|Cursor CLI|-|cursor-agent|-|cursor-cli
+muse|Muse Code|-|muse|-|muse-code
+kimi|Kimi|-|kimi|-|kimi-code
+qwen|Qwen Code|-|qwen|-|qwen-code
+dsh|DeepSeek Harness|-|dsh|-|deepseek-dsh
+mcode|MiniMax Code|-|mcode|-|minimax-code
+freebuff|Freebuff|-|freebuff|-|freebuff
+kilo|Kilo|-|kilo|-|kilocode-cli
+devin|Devin CLI|-|devin|-|devin-cli
+amp|Amp|-|amp|-|amp-cli
 EOF
+}
+
+# The agent's package: what Omarchy's own installer says (4.6), else the
+# table's. Prints nothing when it is not installed.
+agent_package() {
+  local id="$1" fallback="$2" pkg=""
+  if command -v omarchy-install-ai-cli >/dev/null 2>&1; then
+    pkg=$(timeout 5 omarchy-install-ai-cli --package "$id" 2>/dev/null | head -n 1 || true)
+  fi
+  valid_pkg_name "$pkg" || pkg=$fallback
+  [[ "$pkg" != "-" ]] && valid_pkg_name "$pkg" || return 0
+  pacman -Q "$pkg" >/dev/null 2>&1 && printf '%s' "$pkg"
+  return 0
+}
+
+# Installed size of PKG in whole MB (expac's "40.10 MiB").
+package_size_mb() {
+  expac -H M '%m' "$1" 2>/dev/null | awk '
+    { v = $1 + 0; u = $2
+      if (u == "KiB") v /= 1024; else if (u == "GiB") v *= 1024; else if (u == "B") v /= 1048576
+      printf "%d\n", v + 0.5; exit }
+    END { if (NR == 0) print 0 }'
 }
 
 agent_install_path() {
@@ -485,13 +524,18 @@ agent_install_path() {
 }
 
 agents_list() {
-  local id name pkg stub install_dir size detail has_stub path
-  while IFS='|' read -r id name pkg stub install_dir; do
+  local id name pkg stub install_dir apkg size detail has_stub path package
+  while IFS='|' read -r id name pkg stub install_dir apkg; do
     [[ -z "$id" ]] && continue
+    package=$(agent_package "$id" "$apkg")
+    if [[ -n "$package" ]]; then
+      printf '%s\t%s\t%s\t%s\n' "$id" "$name" "$(package_size_mb "$package")" "package"
+      continue
+    fi
     has_stub=0
     path=""
     [[ -e "$HOME/.local/bin/$stub" ]] && has_stub=1
-    path=$(agent_install_path "$install_dir" "$pkg" || true)
+    [[ "$pkg" != "-" ]] && path=$(agent_install_path "$install_dir" "$pkg" || true)
     [[ "$has_stub" -eq 0 ]] && [[ -z "$path" ]] && continue
 
     size=0
@@ -506,19 +550,31 @@ agents_list() {
   return 0
 }
 
+# Removes the agent's CLI: its package (4.6, through packages-remove: pkexec
+# and a snapshot first) or its mise install (4.5 and older), and the
+# launcher Omarchy made for it. Sign-ins, sessions and settings stay.
 agents_remove() {
   [[ "$#" -eq 0 ]] && exit 0
-  local id="$1" pkg stub matched=0
-  local aid apkg astub
-  while IFS='|' read -r aid _ apkg astub _; do
+  local id="$1" pkg stub apkg matched=0 package
+  local aid amise astub aapkg
+  while IFS='|' read -r aid _ amise astub _ aapkg; do
     if [[ "$aid" = "$id" ]]; then
-      pkg=$apkg; stub=$astub; matched=1
+      pkg=$amise; stub=$astub; apkg=$aapkg; matched=1
       break
     fi
   done < <(agent_catalog)
   [[ "$matched" -eq 1 ]] || exit 1
 
-  if command -v mise >/dev/null 2>&1; then
+  package=$(agent_package "$id" "$apkg")
+  if [[ -n "$package" ]]; then
+    (packages_remove "$package") || exit 1
+    rm -f "$HOME/.local/share/applications/omarchy-agent-$id.desktop"
+    # Omarchy's account dispatcher for the agent goes with the command.
+    if command -v omarchy-agent-account-dispatch >/dev/null 2>&1; then
+      omarchy-agent-account-dispatch "$id" >/dev/null 2>&1 || true
+    fi
+  fi
+  if [[ "$pkg" != "-" ]] && command -v mise >/dev/null 2>&1; then
     mise unuse -g -y "$pkg" >/dev/null 2>&1 || true
     mise uninstall --all -y "$pkg" >/dev/null 2>&1 || true
   fi

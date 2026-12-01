@@ -14,6 +14,8 @@ const names = ["omarchy", "omarchy-keyring", "omasnap", "sudo", "linux", "linux-
 const want = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
   false, false, false, false, false, false, false, false]
 eq("isProtectedPackage", names.map(n => M.isProtectedPackage(n)), want)
+eq("Omarchy 4.6: owe protected, its apps and agent packages not", ["owe", "omarchy-dev", "folio", "omaview", "plain", "omawrite", "signed", "hype", "disktree-bin", "pi-coding-agent", "claude-code"].map(n => M.isProtectedPackage(n)),
+  [true, true, false, false, false, false, false, false, false, false, false])
 try {
   const out = cp.execFileSync("bash", ["-c", 're="$1"; shift; for n; do [[ $n =~ $re ]] && echo 1 || echo 0; done', "_", m[1], ...names.slice(0, -1)]).toString().trim().split("\n")
   eq("bash [[ =~ ]] agrees with JS on every sample", out.map(x => x === "1"), want.slice(0, -1))
