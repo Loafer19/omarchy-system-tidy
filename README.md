@@ -127,6 +127,11 @@ omarchy plugin add https://github.com/Loafer19/omarchy-system-tidy --enable
 omarchy plugin remove yoyo.system-tidy
 ```
 
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) and the
+[Releases](https://github.com/Loafer19/omarchy-system-tidy/releases) page.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
