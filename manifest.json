@@ -19,6 +19,7 @@
     "displayName": "System Tidy",
     "description": "Cleanup panel for packages, agent CLIs, caches, startup, and launchers",
     "category": "System",
-    "allowMultiple": false
+    "allowMultiple": false,
+    "defaultSection": "right"
   }
 }

@@ -1,0 +1,187 @@
+# Changelog
+
+## Unreleased
+
+Changed:
+
+- The bar widget defaults to the right section (`barWidget.defaultSection`),
+  like Throttle and Notification Center.
+- This changelog.
+
+## v1.4.5
+
+Fixed:
+
+- `"IpcHandler ... registered but will not be used"` on multi-monitor setups.
+  The bar builds the widget once per monitor, so the `yoyo.system-tidy` IPC
+  target was registered once per bar. The target now lives in a headless
+  `Service.qml` (loaded once, `keepLoaded`).
+  `qs ipc call yoyo.system-tidy open|close|toggle` and
+  `omarchy-shell shell toggle yoyo.system-tidy` still open the panel on the
+  focused monitor.
+
+## v1.4.4
+
+New:
+
+- omarchy-yoyo-ui v0.3.0: the footer separator and the wide panel width now
+  come from the shared kit (`StatusFooter`, `Theme.panelWide`). No visible
+  change beyond the kit's own polish.
+- `preview.png` is rendered offscreen by `tools/render-previews.sh` from a
+  read-only fake backend (`tests/preview/backend.sh`) with made-up packages
+  and sizes, so no data from a real machine is in the image.
+- CI (`.github/workflows/ci.yml`) runs `tests/run.sh` (vendored-UI check,
+  ShellCheck, Model/UI/backend tests) on every push and pull request.
+- `tools/lint.sh` leaves the vendored `tools/sync-ui.sh` to omarchy-yoyo-ui.
+
+No behaviour change.
+
+## v1.4.3
+
+Changed (no behaviour change):
+
+- `Panel.qml` split into a backend and per-tab components.
+- Pure keyboard cursor (`Nav.js`) and row rules (`Rows.js`), with tests; one
+  filter setter and one chip-cursor setter replace the copies.
+- Theme tokens instead of hand-picked sizes in the panel; qmllint-clean
+  `BarWidget`, unused imports dropped.
+- Bash: ShellCheck-clean with every optional check, `[[ ]]` throughout.
+- `tools/lint.sh` (ShellCheck + qmllint) now runs as part of `tests/run.sh`;
+  new backend error-path tests (210 tests in total).
+
+Fixed:
+
+- A faint rule above the footer separates it from the list.
+
+New:
+
+- README: the Tests section explains what `tests/run.sh` runs, step by step.
+
+## v1.4.2
+
+Changed:
+
+- Uses the shared [omarchy-yoyo-ui](https://github.com/Loafer19/omarchy-yoyo-ui)
+  v0.2.0 (vendored, was v0.1.0).
+- List rows now use the library `ActionRow` in button style; the two-step
+  confirm (4 s auto-disarm) moved to the shared `ConfirmController`.
+- The local `ActionListRow` component was removed (about 130 lines).
+- Tests check the vendored copy with `tools/sync-ui.sh --check`.
+
+## v1.4.1
+
+Changed:
+
+- Uses the shared [omarchy-yoyo-ui](https://github.com/Loafer19/omarchy-yoyo-ui)
+  v0.1.0 (vendored): Theme, ChipRow, EmptyState, KeyHints, StatusFooter.
+- No visual changes; status flash no longer clears a newer in-progress
+  message.
+- Tests check the vendored copy with `tools/sync-ui.sh --check`.
+
+## v1.4.0
+
+Safety and correctness release.
+
+New:
+
+- Two-step confirm for every destructive action (Enter/click arms, second
+  confirms, Esc cancels).
+- Protected packages: omarchy*, base, linux*, *-ucode, *-dkms, sudo,
+  mkinitcpio, bootloader, snapper/btrfs and GPU drivers can't be removed
+  from the UI or the backend.
+- Agent caches only clear tmp/log/cache dirs; memories, history, databases
+  and auth are kept, and running agents are skipped.
+- Real reclaimable sizes for pacman cache and Docker; stable Cleanup order;
+  Startup can Enable again and applies changes with `--now`.
+- Footer status with key hints, “≈ X reclaimable” total, loading and empty
+  states, Theme singleton.
+- Tests (model + backend fixtures), README table of what each cleanup
+  removes, MIT license in the manifest.
+
+Fixed:
+
+- Status colors use Commons.Color; Extra and Orphans are separate lists;
+  a single IPC handler opens the panel on the focused monitor.
+
+## v1.3.3
+
+Changed:
+
+- Move `ChipRow` / `ActionListRow` into `components/`.
+- Restore the Extra chip label.
+- Refresh only the active tab on open, switch, and after actions.
+- Drop unused `orphans_*` keys from `cleanup-status`.
+- Trim comments; tighten README.
+
+## v1.3.2
+
+New:
+
+- Keyboard cursor: Tab cycles tabs; h/l chips; j/k rows; Enter acts.
+- Lazy package last-used (fast list first, then fill in).
+- Cleanup: Mise unused (`mise prune` + download cache); Clean disabled at
+  0 MiB.
+
+Changed:
+
+- Package remove snapshots via `omarchy snapshot create`; drop the Orphans
+  cross-link from Cleanup.
+
+## v1.3.1
+
+Fixed:
+
+- False empty states, with per-list Loading….
+- Failed status when pkexec is cancelled or stderr is empty.
+- Safer coredump clear and pacnew path checks; pipefail-hardened status
+  helpers.
+
+Changed:
+
+- Copy polish (Agent CLIs, Web Apps, cleanup notes); ChipRow /
+  ActionListRow with fill-only hover.
+
+## v1.3.0
+
+New:
+
+- Launchers tab: Web Apps + TUIs chips.
+- Agent CLIs under Packages (mise uninstall; session data untouched).
+- Agent caches in Cleanup (chat history and tmp; login stays).
+
+Changed:
+
+- Dim and disable action buttons while an action is in flight.
+
+## v1.2.0
+
+New:
+
+- Pacnew chip for `.pacnew` / `.pacsave` / `.pacorig` under `/etc`.
+- Merge Autostart + Services into one Startup tab.
+- Loading state for the Packages list.
+
+Fixed:
+
+- Safer cache/trash clears (refuse symlinks); safer autostart disable
+  (temp + rename).
+
+## v1.1.0
+
+New:
+
+- Services tab for user-added systemd `--user` units.
+- Extra / Orphans chips on Packages; last-used time; snapper before remove.
+- Cleanup: Docker prune, browser cache, journal, AUR + dev tool caches,
+  orphans summary.
+- Theme-aware styling, MDI broom icon, refreshed screenshots.
+
+## v1.0.0
+
+Initial release of System Tidy for Omarchy.
+
+- Bar broom widget with a tabbed audit panel.
+- **Packages** — extras beyond Omarchy defaults, with size and install date.
+- **Webapps** — remove `omarchy webapp` launchers.
+- **Autostart** — disable `.desktop` startup entries.
+- **Cleanup** — pacman cache and other reclaimable disk targets.
