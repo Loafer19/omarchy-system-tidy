@@ -7,6 +7,8 @@ Changed:
 - The bar widget defaults to the right section (`barWidget.defaultSection`),
   like Throttle and Notification Center.
 - This changelog.
+- Releases are cut automatically from the version in `manifest.json` and this file (`.github/workflows/release.yml`).
+- Preview rendering uses the shared kit vendored in `vendor/yoyo-ui/preview/` (omarchy-yoyo-ui v0.4.0): the offscreen `KeyboardPanel` stub and the render helpers are no longer copied into `tests/preview/`.
 
 ## v1.4.5
 

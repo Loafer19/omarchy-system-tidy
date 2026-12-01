@@ -1,0 +1,75 @@
+name: Release
+
+# On every push to master: if the version has no v<version> tag yet, tag the
+# pushed commit and publish a GitHub release whose notes are that version's
+# CHANGELOG.md section. Pushes that don't bump the version do nothing, so the
+# workflow is safe to re-run and never creates a second release for a tag.
+#
+# The version is manifest.json's "version" in a plugin, or the top released
+# (non-Unreleased) CHANGELOG.md section in a repo without a manifest.
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Tag and release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Read version
+        id: v
+        run: |
+          top=$(awk '/^## / {
+            h = $0; sub(/^## +/, "", h); sub(/^\[/, "", h); sub(/\].*$/, "", h); sub(/^v/, "", h); sub(/ .*/, "", h)
+            if (tolower(h) != "unreleased") { print h; exit }
+          }' CHANGELOG.md)
+          if [ -f manifest.json ]; then
+            version=$(jq -r .version manifest.json)
+            if [ "$version" != "$top" ]; then
+              echo "::warning::manifest.json says $version, the top released CHANGELOG.md section is $top"
+            fi
+          else
+            version=$top
+          fi
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::cannot read a version (got '$version')"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "v$version is already tagged, nothing to release"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Release notes from CHANGELOG.md
+        if: steps.v.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          awk -v v="$VERSION" '
+            /^## / {
+              if (on) exit
+              h = $0; sub(/^## +/, "", h); sub(/^\[/, "", h); sub(/\].*$/, "", h); sub(/^v/, "", h); sub(/ .*/, "", h)
+              if (h == v) on = 1
+              next
+            }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then echo "::error::CHANGELOG.md has no section for $VERSION"; exit 1; fi
+      - name: Tag and publish the release
+        if: steps.v.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --notes-file notes.md --latest

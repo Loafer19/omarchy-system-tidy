@@ -105,7 +105,9 @@ tools/render-previews.sh          # needs qs and the Omarchy shell
 
 It runs the real panel in Quickshell (`QT_QPA_PLATFORM=offscreen`) against
 `tests/preview/backend.sh`, a read-only fake backend with made-up packages and
-sizes, so no data from your machine ends up in the image.
+sizes, so no data from your machine ends up in the image. The offscreen
+`KeyboardPanel` stand-in and the render plumbing come from the vendored
+yoyo-ui kit (`vendor/yoyo-ui/preview/`).
 
 ## Shared UI
 
@@ -126,6 +128,15 @@ omarchy plugin add https://github.com/Loafer19/omarchy-system-tidy --enable
 ```bash
 omarchy plugin remove yoyo.system-tidy
 ```
+
+## Releasing
+
+Releases are automatic. To ship a change: bump `version` in `manifest.json`,
+add a `## vX.Y.Z` section on top of [CHANGELOG.md](CHANGELOG.md) (move the
+`## Unreleased` entries into it) and merge to `master`.
+[`release.yml`](.github/workflows/release.yml) then tags that commit `vX.Y.Z`
+and publishes a GitHub release with the section as its notes. A push whose
+version is already tagged releases nothing, and nothing is tagged by hand.
 
 ## Changelog
 
