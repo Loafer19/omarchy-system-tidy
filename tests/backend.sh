@@ -337,49 +337,180 @@ old() { find "$1" -exec touch -d "$2" {} +; }
 have_sys() { PATH=/usr/bin:/bin command -v "$1" >/dev/null 2>&1; }
 
 echo "== dev caches"
-for f in .npm/_cacache/x .npm/_npx/y .bun/install/cache/z .nuget/packages/a .local/share/NuGet/v3-cache/b \
-  .cache/chrome-devtools-mcp/c .cargo/registry/d go/pkg/mod/e .npm/_logs/kept; do
+# Every tool is a stub that logs its argv (and the environment variable that
+# pins its folder) and answers the path query; FX files steer the answers:
+# npm-cache, go-env, nuget-list, yarn-version, sdks; tool-fail makes a clean
+# fail, query-fail makes the path query fail.
+for f in .npm/_cacache/x .npm/_npx/y .npm/_logs/kept .nuget/packages/a .local/share/NuGet/v3-cache/b \
+  .local/share/NuGet/plugins-cache/p .cache/chrome-devtools-mcp/c .cargo/registry/d go/pkg/mod/e .cache/go-build/f \
+  .cache/pip/g .cache/yarn/v6/h .yarn/berry/cache/i .local/share/pnpm/store/v10/j; do
   mk "$HOME/$f"
 done
-stub npm; stub go; stub cargo; stub dotnet '[ "$1" = --list-sdks ] && cat "$FX/sdks" 2>/dev/null; exit 0'
+stub npm 'if [ "$1 $2 $3" = "config get cache" ]; then
+  [ -f "$FX/query-fail" ] && exit 1
+  cat "$FX/npm-cache" 2>/dev/null || echo "$HOME/.npm"; exit 0
+fi
+if [ "$1 $2" = "cache clean" ] && [ -f "$FX/tool-fail" ]; then echo "npm error EACCES: permission denied" >&2; exit 3; fi'
+stub pip 'if [ "$1 $2" = "cache dir" ]; then echo "$HOME/.cache/pip"; exit 0; fi
+printf "env PIP_CACHE_DIR=%s\n" "$PIP_CACHE_DIR" >> "$CALLS"
+[ -f "$FX/tool-fail" ] && { echo "ERROR: pip cache disabled" >&2; exit 2; }; exit 0'
+stub go 'if [ "$1" = env ]; then cat "$FX/go-env" 2>/dev/null || printf "%s\n%s\n" "$HOME/go/pkg/mod" "$HOME/.cache/go-build"; exit 0; fi
+printf "env GOMODCACHE=%s GOCACHE=%s\n" "$GOMODCACHE" "$GOCACHE" >> "$CALLS"'
+stub yarn 'case "$1 $2" in
+  "--version ") cat "$FX/yarn-version" 2>/dev/null || echo 1.22.22 ;;
+  "cache dir") echo "$HOME/.cache/yarn/v6" ;;
+  "config get") echo "$HOME/.yarn/berry/cache" ;;
+esac'
+stub pnpm 'case "$1 $2" in "store path") echo "$HOME/.local/share/pnpm/store/v10" ;; esac'
+stub cargo
+stub dotnet 'case "$1" in
+  --list-sdks) cat "$FX/sdks" 2>/dev/null ;;
+  nuget) [ "$4" = --list ] && cat "$FX/nuget-list" 2>/dev/null
+    [ "$4" = --clear ] && printf "nuget-env %s %s %s\n" "$NUGET_PACKAGES" "$NUGET_HTTP_CACHE_PATH" "$NUGET_PLUGINS_CACHE_PATH" >> "$CALLS" ;;
+esac; exit 0'
+devp() { B cleanup-status | awk -F'\t' -v k="dev-path-$1" '$1==k{print $2}'; }
+devskip() { B cleanup-status | awk -F'\t' -v k="dev-skipped-$1" '$1==k{print $2}'; }
+rel() { sed "s#$HOME/##" | tr '\n' ' '; }
+clean() { # KEY [PATH...]  (stdout in $out, stderr in $err, status in $rc)
+  rc=0; out=$(B cleanup-run "dev-$1" "${@:2}" 2>"$tmp/err") || rc=$?; err=$(cat "$tmp/err")
+}
+
 st=$(B cleanup-status)
-expect "per-tool rows" "$(awk -F'\t' '$1 ~ /^dev-/ && $1 != "dev-orphans" { printf "%s=%s ", substr($1, 5), $2 }' <<<"$st")" \
-  "pip=0 npm=4 cargo=2 go=2 bun=2 yarn=0 pnpm=0 nuget=4 devtools-mcp=2 "
+expect "per-tool rows" "$(awk -F'\t' '$1 ~ /^dev-[a-z-]+$/ && $1 !~ /^dev-(orphans|path|skipped)/ { printf "%s=%s ", substr($1, 5), $2 }' <<<"$st")" \
+  "pip=2 npm=4 cargo=2 go=4 bun=0 yarn=4 pnpm=2 nuget=6 devtools-mcp=2 "
 expect "the old combined dev row is gone" "$(v dev)" ""
-if have_sys bun; then echo "SKIP  bun is installed system-wide, orphan check skipped"
-else expect "orphans: bun gone, dotnet without an SDK" "$(v dev-orphans)" "bun nuget"; fi
-reset_calls; out=$(B cleanup-run dev-npm)
-expect_has "npm present: npm cache clean" "$(calls)" "npm cache clean --force"
-expect_has "...and npx folders to Trash" "$(calls)" "gio trash -- $HOME/.npm/_npx"
-expect_lacks "...never the npm logs or the whole ~/.npm" "$(calls)" "gio trash -- $HOME/.npm "
-expect "npm message" "$out" "tidy: npm cleared its cache"
-if ! have_sys bun; then
-  reset_calls; out=$(B cleanup-run dev-bun)
-  expect "bun gone: its cache to Trash" "$(calls)" "gio trash -- $HOME/.bun/install/cache"
+expect "npm: the folders it asked npm for" "$(devp npm | rel)" ".npm/_cacache .npm/_npx "
+expect "go: module and build cache from go env" "$(devp go | rel)" "go/pkg/mod .cache/go-build "
+expect "pip, pnpm, yarn 1 resolved by their tools" "$(devp pip | rel)|$(devp pnpm | rel)|$(devp yarn | rel)" ".cache/pip |.local/share/pnpm/store/v10 |.cache/yarn/v6 .yarn/berry/cache "
+expect "cargo and devtools-mcp: fixed folders" "$(devp cargo | rel)|$(devp devtools-mcp | rel)" ".cargo/registry |.cache/chrome-devtools-mcp "
+expect "nothing skipped so far" "$(devskip go)$(devskip npm)" ""
+
+echo "-- tool gone: leftovers, Trash"
+if have_sys bun; then echo "SKIP  bun is installed system-wide, tool-gone check skipped"
+else
+  mk "$HOME/.bun/install/cache/z"
+  st=$(B cleanup-status)
+  expect "bun gone (and dotnet without an SDK): orphans" "$(v dev-orphans)" "bun nuget"
+  mapfile -t P < <(devp bun); reset_calls; clean bun "${P[@]}"
+  expect "bun gone: its cache to Trash, no tool run" "$(calls | grep -c -e '^bun ' || true):$(calls | grep gio)" "0:gio trash -- $HOME/.bun/install/cache"
   expect "bun message" "$out" "tidy: moved the bun leftovers to Trash"
 fi
-reset_calls; B cleanup-run dev-nuget >/dev/null
-expect_has "no SDK: NuGet folders to Trash" "$(calls)" "gio trash -- $HOME/.nuget/packages"
-expect_has "...both of them" "$(calls)" "gio trash -- $HOME/.local/share/NuGet"
+mapfile -t P < <(devp nuget); reset_calls; clean nuget "${P[@]}"
+expect "NuGet, no SDK: packages and data folder to Trash" "$(calls | grep gio | rel)" "gio trash -- .nuget/packages gio trash -- .local/share/NuGet "
 expect_lacks "...dotnet never asked to clear" "$(calls)" "dotnet nuget"
 exists "NuGet config folder untouched" "$HOME/.nuget"
+stub bun 'if [ "$1 $2" = "pm cache" ] && [ -z "${3:-}" ]; then echo "$HOME/.bun/install/cache"; exit 0; fi
+printf "env BUN_INSTALL_CACHE_DIR=%s\n" "$BUN_INSTALL_CACHE_DIR" >> "$CALLS"'
+
+echo "-- tool present: its own command, pinned to the confirmed folder"
+mapfile -t P < <(devp npm); reset_calls; clean npm "${P[@]}"
+expect_has "npm cache clean on exactly that folder" "$(calls)" "npm cache clean --force --cache $HOME/.npm"
+expect "...and the npx folder to Trash, nothing else" "$(calls | grep gio)" "gio trash -- $HOME/.npm/_npx"
+expect "npm message" "$out" "tidy: npm cleared its cache"
+mapfile -t P < <(devp pip); reset_calls; clean pip "${P[@]}"
+expect_has "pip purge, pinned by PIP_CACHE_DIR" "$(calls)" "env PIP_CACHE_DIR=$HOME/.cache/pip"
+expect_has "...pip cache purge" "$(calls)" "pip cache purge"
+mapfile -t P < <(devp go); reset_calls; clean go "${P[@]}"
+expect_has "go: modcache pinned" "$(calls)" "env GOMODCACHE=$HOME/go/pkg/mod GOCACHE="
+expect_has "...go clean -modcache" "$(calls)" "go clean -modcache"
+expect_has "go: build cache pinned" "$(calls)" "env GOMODCACHE= GOCACHE=$HOME/.cache/go-build"
+expect_has "...go clean -cache" "$(calls)" "go clean -cache"
+mapfile -t P < <(devp bun); reset_calls; clean bun "${P[@]}"
+expect_has "bun: pinned by BUN_INSTALL_CACHE_DIR" "$(calls)" "env BUN_INSTALL_CACHE_DIR=$HOME/.bun/install/cache"
+expect_has "...bun pm cache rm" "$(calls)" "bun pm cache rm"
+mapfile -t P < <(devp pnpm); reset_calls; clean pnpm "${P[@]}"
+expect_has "pnpm store prune with its store dir" "$(calls)" "pnpm store prune --store-dir $HOME/.local/share/pnpm/store/v10"
+mapfile -t P < <(devp yarn); reset_calls; clean yarn "${P[@]}"
+expect_has "yarn 1: cache clean on its folder" "$(calls)" "yarn cache clean --cache-folder $HOME/.cache/yarn/v6"
+expect "...the Berry global cache to Trash" "$(calls | grep gio)" "gio trash -- $HOME/.yarn/berry/cache"
+echo 3.6.4 > "$FX/yarn-version"
+expect "yarn Berry: only its cache folder" "$(devp yarn | rel)" ".yarn/berry/cache "
+mapfile -t P < <(devp yarn); reset_calls; clean yarn "${P[@]}"
+expect "yarn Berry: Trash, no clean command" "$(calls | grep -c 'yarn cache clean' || true):$(calls | grep gio)" "0:gio trash -- $HOME/.yarn/berry/cache"
+rm -f "$FX/yarn-version"
 echo "8.0.100 [/usr/share/dotnet/sdk]" > "$FX/sdks"
-expect "with an SDK nuget is no orphan" "$(B cleanup-status | awk -F'\t' '$1=="dev-orphans"{print $2}' | grep -c nuget || true)" "0"
-reset_calls; B cleanup-run dev-nuget >/dev/null
-expect_has "with an SDK: dotnet nuget locals" "$(calls)" "dotnet nuget locals all --clear"
-expect_lacks "...nothing to Trash" "$(calls)" "gio"
-reset_calls; out=$(B cleanup-run dev-cargo)
+printf '%s\n' "global-packages: $HOME/.nuget/packages" "info : http-cache: $HOME/.local/share/NuGet/v3-cache" \
+  "plugins-cache: $HOME/.local/share/NuGet/plugins-cache" "temp: $tmp/outside/scratch" > "$FX/nuget-list"
+mk "$tmp/outside/scratch/s"
+st=$(B cleanup-status)
+expect "NuGet with an SDK is no orphan" "$(v dev-orphans | grep -c nuget || true)" "0"
+expect "NuGet: the folders dotnet lists inside home" "$(devp nuget | rel)" ".nuget/packages .local/share/NuGet/v3-cache .local/share/NuGet/plugins-cache "
+expect "...the one outside home is skipped, not measured" "$(devskip nuget | sed "s#$tmp/##")" "outside/scratch"
+mapfile -t P < <(devp nuget); reset_calls; clean nuget "${P[@]}"
+expect "NuGet: one clear per listed folder" "$(calls | grep -o 'nuget locals [a-z-]* --clear' | tr '\n' ',')" "nuget locals global-packages --clear,nuget locals http-cache --clear,nuget locals plugins-cache --clear,"
+expect_has "...each pinned by its environment variable to the confirmed folder" "$(calls | grep '^nuget-env' | rel)" "nuget-env .nuget/packages  "
+expect_has "...(http cache)" "$(calls | grep '^nuget-env' | rel)" "nuget-env  .local/share/NuGet/v3-cache "
+expect_lacks "...never temp (outside home), never all, nothing to Trash" "$(calls)" "locals temp"
+expect_lacks "...not all" "$(calls)" "locals all --clear"
+expect "...no Trash" "$(calls | grep -c gio || true)" "0"
+exists "outside folder untouched" "$tmp/outside/scratch/s"
+rm -f "$FX/sdks" "$FX/nuget-list"
+mapfile -t P < <(devp cargo); reset_calls; clean cargo "${P[@]}"
 expect "cargo: registry to Trash (no cache command)" "$(calls | grep gio)" "gio trash -- $HOME/.cargo/registry"
 expect "cargo message" "$out" "tidy: moved the cargo cache to Trash"
-reset_calls; B cleanup-run dev-go >/dev/null
-expect_has "go present: go clean" "$(calls)" "go clean -cache -modcache"
-reset_calls; B cleanup-run dev-devtools-mcp >/dev/null
-expect "devtools-mcp to Trash" "$(calls)" "gio trash -- $HOME/.cache/chrome-devtools-mcp"
+mapfile -t P < <(devp devtools-mcp); reset_calls; clean devtools-mcp "${P[@]}"
+expect "devtools-mcp to Trash" "$(calls | grep gio)" "gio trash -- $HOME/.cache/chrome-devtools-mcp"
+
+echo "-- the confirmed folders are the ones that are cleaned"
+mapfile -t OLD < <(devp npm)
+reset_calls; clean npm
+expect "no folders given: refused (rc 2), nothing cleaned" "$rc:$(calls | grep -c -e 'cache clean' -e gio || true)" "2:0"
+expect_has "...says to refresh" "$err" "no confirmed cache folders"
+for bad in "$HOME/.npm" "$HOME/.npm/_cacache" "$HOME/.npm/_logs" /etc "$HOME/.npm/_cacache $HOME/.npm/_npx $HOME/.npm/_logs"; do
+  read -r -a badv <<<"$bad"
+  reset_calls; clean npm "${badv[@]}"
+  expect "other folders than the resolved ones refused: ${bad//$HOME\//} (rc 2)" "$rc:$(calls | grep -c -e 'cache clean' -e gio || true)" "2:0"
+done
+expect_has "...says they changed" "$err" "cache folders changed since the list was read"
+echo "$HOME/custom/npmc" > "$FX/npm-cache"
+mk "$HOME/custom/npmc/_cacache/x"; mk "$HOME/custom/npmc/_npx/y"
+expect "npm relocated: the status follows the tool" "$(devp npm | rel)" "custom/npmc/_cacache custom/npmc/_npx "
+reset_calls; clean npm "${OLD[@]}"
+expect "the old (shown) folders refused after the move (rc 2, nothing cleaned)" "$rc:$(calls | grep -c -e 'cache clean' -e gio || true)" "2:0"
+mapfile -t P < <(devp npm); reset_calls; clean npm "${P[@]}"
+expect_has "relocated: npm cleared with its real folder" "$(calls)" "npm cache clean --force --cache $HOME/custom/npmc"
+expect "...npx of the real folder to Trash" "$(calls | grep gio)" "gio trash -- $HOME/custom/npmc/_npx"
+expect_lacks "...the default ~/.npm never touched" "$(calls)" "$HOME/.npm"
+rm -f "$FX/npm-cache"
+touch "$FX/query-fail"
+expect "npm query fails: falls back to the default folders" "$(devp npm | rel)" ".npm/_cacache .npm/_npx "
+mapfile -t P < <(devp npm); reset_calls; clean npm "${P[@]}"
+expect_has "...still pinned to them" "$(calls)" "npm cache clean --force --cache $HOME/.npm"
+rm -f "$FX/query-fail"
+
+echo "-- outside home and symlinks are never touched"
+printf '%s\n%s\n' "$tmp/outside/mod" "$HOME/.cache/go-build" > "$FX/go-env"
+mk "$tmp/outside/mod/m"
+st=$(B cleanup-status)
+expect "go: a module cache outside home is skipped" "$(devp go | rel)|$(devskip go | sed "s#$tmp/##")" ".cache/go-build |outside/mod"
+expect "...and not measured" "$(v dev-go)" "2"
+mapfile -t P < <(devp go); reset_calls; clean go "${P[@]}"
+expect_has "go: only the build cache is cleaned" "$(calls)" "go clean -cache"
+expect_lacks "...never -modcache" "$(calls)" "go clean -modcache"
+exists "outside module cache untouched" "$tmp/outside/mod/m"
+reset_calls; clean go "$tmp/outside/mod"
+expect "naming the outside folder is refused (rc 2)" "$rc:$(calls | grep -c -e 'go clean' -e gio || true)" "2:0"
+rm -f "$FX/go-env"
 mv "$HOME/.cache/chrome-devtools-mcp" "$tmp/mcp-real"; ln -s "$tmp/mcp-real" "$HOME/.cache/chrome-devtools-mcp"
-expect "symlinked cache not measured" "$(B cleanup-status | awk -F'\t' '$1=="dev-devtools-mcp"{print $2}')" "0"
-reset_calls; expect "symlinked cache never trashed" "$(rc_of B cleanup-run dev-devtools-mcp):$(calls | grep -c gio || true)" "1:0"
+st=$(B cleanup-status)
+expect "symlinked cache: not measured, listed as skipped" "$(v dev-devtools-mcp):$(devp devtools-mcp):$(devskip devtools-mcp | rel)" "0::.cache/chrome-devtools-mcp "
+reset_calls; clean devtools-mcp "$HOME/.cache/chrome-devtools-mcp"
+expect "symlinked cache never trashed (rc 2)" "$rc:$(calls | grep -c gio || true)" "2:0"
+rm "$HOME/.cache/chrome-devtools-mcp"; mv "$tmp/mcp-real" "$HOME/.cache/chrome-devtools-mcp"
+
+echo "-- a failing tool is reported, not hidden"
+touch "$FX/tool-fail"
+mapfile -t P < <(devp npm); reset_calls; clean npm "${P[@]}"
+expect "npm fails: rc 1" "$rc" "1"
+expect_has "...exit code and its last line on stderr" "$err" "tidy: npm failed (exit 3): npm error EACCES: permission denied"
+expect "...and nothing else is moved after it" "$(calls | grep -c gio || true)" "0"
+expect "...no success message" "$out" ""
+mapfile -t P < <(devp pip); clean pip "${P[@]}"
+expect "pip fails: rc 1 and its message" "$rc:$err" "1:tidy: pip failed (exit 2): ERROR: pip cache disabled"
+rm -f "$FX/tool-fail"
 reset_calls; expect "unknown dev cache refused" "$(rc_of B cleanup-run dev-everything):$(calls)" "1:"
-rm -f "$bin/npm" "$bin/go" "$bin/dotnet"
+rm -f "$bin/npm" "$bin/pip" "$bin/go" "$bin/yarn" "$bin/pnpm" "$bin/bun" "$bin/dotnet" "$bin/cargo"
+rm -rf "${tmp:?}/outside"
 
 echo "== mise prunable"
 stub mise 'case "$1" in
@@ -446,17 +577,41 @@ expect_has "cargo clean, offline, on its manifest" "$(calls)" "cargo clean --off
 expect_has "...pinned to exactly that folder" "$(calls)" "cargo-env $HOME/Work/oldproj/target"
 expect "cargo clean reports" "$out" "tidy: cargo clean in oldproj"
 expect_lacks "...nothing to Trash" "$(calls)" "gio"
-mk "$HOME/Work/oldproj/target/debug/big"; touch "$FX/cargo-fail"
+
+echo "-- the stale check is made again right before cleaning"
+fresh_target() { mk "$HOME/Work/oldproj/target/debug/big"; old "$HOME/Work/oldproj/target" "30 days ago"; }
+fresh_target; expect "listed" "$(B builddirs-list 1 | cut -f3 | sed "s#$HOME/##")" "Work/oldproj/target"
+mk "$HOME/Work/oldproj/target/debug/new-build-output"
+expect "a build wrote into it after the list: gone from the list" "$(B builddirs-list 1)" ""
+reset_calls; rc=0; err=$(B builddirs-clean "$HOME/Work/oldproj/target" 2>&1) || rc=$?
+expect "...and refused when cleaned (rc 2, no cargo, no gio)" "$rc:$(calls)" "2:"
+expect_has "...says it is no longer stale" "$err" "no longer a stale build"
+exists "...nothing deleted" "$HOME/Work/oldproj/target/debug/big"
+fresh_target
+truncate -s 1K "$HOME/Work/oldproj/target/debug/big"; old "$HOME/Work/oldproj/target" "30 days ago"
+expect "a folder that shrank is still stale: still cleaned, the size floor is only the list's" "$(B builddirs-clean "$HOME/Work/oldproj/target" | tail -1)" "tidy: cargo clean in oldproj"
+fresh_target
+rm "$HOME/Work/oldproj/Cargo.toml"
+reset_calls; expect "Cargo.toml gone since: refused (rc 2)" "$(rc_of B builddirs-clean "$HOME/Work/oldproj/target"):$(calls)" "2:"
+: > "$HOME/Work/oldproj/Cargo.toml"
+fresh_target
+touch "$HOME/Work/oldproj/target/debug"
+reset_calls; expect "only the folder itself touched lately: refused too (rc 2)" "$(rc_of B builddirs-clean "$HOME/Work/oldproj/target"):$(calls)" "2:"
+fresh_target; touch "$FX/cargo-fail"
 reset_calls; out=$(B builddirs-clean "$HOME/Work/oldproj/target")
 expect_has "cargo failed: target to Trash" "$(calls)" "gio trash -- $HOME/Work/oldproj/target"
-expect "trash reports" "$out" "tidy: moved oldproj/target to Trash"
+expect "...and the failure is in the result" "$out" "tidy: cargo clean failed (exit 1), moved oldproj/target to Trash"
 rm -f "$FX/cargo-fail"
+fresh_target
+reset_calls; out=$(B builddirs-clean "$HOME/Work/oldproj/target")
+expect_has "still stale: cargo clean runs" "$(calls)" "cargo clean --offline"
 ln -s "$HOME/Work/oldproj/target" "$HOME/Work/linked-target"
 mkdir -p "$HOME/Work/linkproj"; : > "$HOME/Work/linkproj/Cargo.toml"; ln -s "$HOME/Work/oldproj/target" "$HOME/Work/linkproj/target"
 for bad in "$HOME/Other/proj/target" "$HOME/Work/notrust/target" "$HOME/Work/oldproj" "$HOME/Work/linkproj/target" \
   "$HOME/Work/oldproj/target/debug" "$tmp/target" "$HOME/Work/../Work/oldproj/target"; do
   reset_calls; expect "builddirs-clean refuses ${bad#"$tmp"/} (rc 2, no cargo, no gio)" "$(rc_of B builddirs-clean "$bad"):$(calls)" "2:"
 done
+fresh_target
 reset_calls; B builddirs-open "$HOME/Work/oldproj/target"
 expect "open: the project folder" "$(calls | grep ^setsid)" "setsid -f xdg-open $HOME/Work/oldproj"
 

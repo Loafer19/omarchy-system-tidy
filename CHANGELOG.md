@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.7.1
+
+Both findings of the 1.7.0 review, `scripts/backend.sh` only plus the row texts:
+
+- **Dev caches follow the tool's real folder.** `dev_resolve` asks the tool where its cache is (`npm config get cache`, `go env GOMODCACHE GOCACHE`, `pip cache dir`, `yarn cache dir`, `pnpm store path`, `dotnet nuget locals all --list`, `CARGO_HOME`, `BUN_INSTALL_CACHE_DIR`) from `$HOME` with a timeout, and falls back to the default folder when the tool is missing or does not answer. `cleanup-status` prints the resolved folders (`dev-path-KEY`, `dev-skipped-KEY`) and the row shows them, so the size and the confirm text name the folders that will be cleaned.
+- **The clean is bound to what was confirmed.** `cleanup-run dev-KEY PATH...` takes the confirmed folders, resolves again and refuses (exit 2) if they differ. The tool's command is pinned to its folder (`--cache-dir`, `GOMODCACHE`/`GOCACHE`, `CARGO_HOME`, `npm_config_cache`, …) and the folder checked once more (inside `$HOME`, no symlink, in the same role). A folder outside `$HOME` or behind a symlink is shown as skipped and never touched. With the tool gone, only the confirmed folders go to the Trash.
+- **Tool failures are shown.** The tool's output and exit code are no longer sent to `/dev/null`: a failing command is reported with its exit code and last line, and the clean exits non-zero.
+- **Build dirs are checked again before cleaning.** `build_stale` is the one test used by `builddirs-list` and by `builddirs-clean`: a real `target` folder in the build roots, a real `Cargo.toml` beside it, nothing in it changed for 14 days. A build that started after the list was made is refused (exit 2) with "refresh the list". The 50 MiB floor stays a filter of the list, a folder that shrank is as stale as before. A failing `cargo clean` is named in the result before what is left goes to the Trash (the age is not asked again then, as cargo's own deletions touch the folder).
+- Tests: backend fixtures with stubs for every tool (custom paths, outside `$HOME`, symlinks, mismatch refusal, failing tools, the pinned command per tool) and for the build recheck (a fresh file, a touched folder, a removed `Cargo.toml`, a shrunk folder); parsers, rows and texts in the JS suites; the preview backend lists made-up resolved folders.
+
 ## v1.7.0
 
 Leftovers of removed apps and stale dev caches, all inside `$HOME`, with no new password prompts:

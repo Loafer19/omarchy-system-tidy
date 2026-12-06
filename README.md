@@ -38,7 +38,8 @@ Bar widget that audits clutter and cleans it from one panel.
     the guess is (see below). Trash moves one folder to the Trash; there is
     no "clean all". **o** opens the folder.
   - **Build dirs**: Rust `target/` folders next to a `Cargo.toml`, untouched
-    for 14 days and over 50 MiB, in `~/Work`, `~/work`, `~/projects`,
+    for 14 days and over 50 MiB (the age is checked again right before the
+    clean, a build that started since is refused), in `~/Work`, `~/work`, `~/projects`,
     `~/Projects`, `~/code`, `~/src`, `~/dev` and `~/repos`. List your own
     folders in `~/.config/yoyo.system-tidy/roots` (one per line, `~` works,
     `#` comments; it replaces the defaults). Clean runs `cargo clean` on
@@ -122,6 +123,17 @@ Trash re-checks the owner first and refuses if the app is installed by now.
   clears its own cache, everything else goes to the Trash (`gio trash`).
   Each backend verb checks the path again (right root, right name, still
   orphaned) before it acts.
+- Dev caches are measured where the tool really keeps them: the backend asks
+  the tool (`npm config get cache`, `go env GOMODCACHE GOCACHE`, `pip cache
+  dir`, `yarn cache dir`, `pnpm store path`, `dotnet nuget locals all
+  --list`, `CARGO_HOME`, `BUN_INSTALL_CACHE_DIR`) with a timeout, and falls
+  back to the default folder when it cannot answer. The row shows those
+  folders and the confirm text names them. The clean is bound to them: it
+  takes the confirmed folders, resolves again and refuses if they differ,
+  then runs the tool's command pinned to that folder (a flag or an
+  environment variable). A folder outside your home or behind a symlink is
+  shown as skipped and never touched. A tool that fails is reported with its
+  exit code and last line, not hidden.
 - Startup refuses to edit symlinked entries and never deletes vendor
   `.desktop` files — it writes a `Hidden=true` override in
   `~/.config/autostart` instead.

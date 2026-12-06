@@ -51,15 +51,15 @@ function chipsForTab(tab) { return CHIPS[tab] || [] }
 var CLEANUP_ROWS = [
   { key: "pacman", label: "Pacman cache", action: "clean", note: "Packages no longer installed", warn: "Deletes cached packages of uninstalled software (needs password)" },
   { key: "aur", label: "AUR build cache", action: "clean", note: "yay/paru build artifacts, safe to delete", warn: "Deletes ~/.cache/yay and ~/.cache/paru" },
-  { key: "dev-pip", dev: "pip", label: "pip cache", action: "clean", note: "~/.cache/pip, re-downloads on demand", warn: "Runs pip cache purge" },
-  { key: "dev-npm", dev: "npm", label: "npm cache", action: "clean", note: "~/.npm cache and npx, re-downloads on demand", warn: "Runs npm cache clean, npx folders go to Trash" },
-  { key: "dev-cargo", dev: "cargo", label: "Cargo registry", action: "clean", note: "~/.cargo/registry, re-downloads on demand", warn: "Moves ~/.cargo/registry to Trash" },
-  { key: "dev-go", dev: "go", label: "Go caches", action: "clean", note: "Module and build cache, rebuilt on demand", warn: "Runs go clean -cache -modcache" },
-  { key: "dev-bun", dev: "bun", label: "Bun cache", action: "clean", note: "~/.bun/install/cache, re-downloads on demand", warn: "Runs bun pm cache rm" },
-  { key: "dev-yarn", dev: "yarn", label: "Yarn cache", action: "clean", note: "Yarn 1 and Berry caches, re-download on demand", warn: "Runs yarn cache clean, the Berry cache goes to Trash" },
-  { key: "dev-pnpm", dev: "pnpm", label: "pnpm store", action: "clean", note: "Packages no project links to", warn: "Runs pnpm store prune" },
-  { key: "dev-nuget", dev: "nuget", label: "NuGet caches", action: "clean", note: "~/.nuget/packages and ~/.local/share/NuGet", warn: "Runs dotnet nuget locals all --clear" },
-  { key: "dev-devtools-mcp", dev: "devtools-mcp", label: "Chrome DevTools MCP", action: "clean", note: "Its downloaded Chrome and cache", warn: "Moves ~/.cache/chrome-devtools-mcp to Trash" },
+  { key: "dev-pip", dev: "pip", label: "pip cache", action: "clean", note: "re-downloads on demand", warn: "Runs pip cache purge" },
+  { key: "dev-npm", dev: "npm", label: "npm cache", action: "clean", note: "cache and npx, re-download on demand", warn: "Runs npm cache clean, an npx folder goes to Trash" },
+  { key: "dev-cargo", dev: "cargo", label: "Cargo registry", action: "clean", note: "re-downloads on demand", warn: "Moves to Trash" },
+  { key: "dev-go", dev: "go", label: "Go caches", action: "clean", note: "module and build cache, rebuilt on demand", warn: "Runs go clean -modcache and -cache" },
+  { key: "dev-bun", dev: "bun", label: "Bun cache", action: "clean", note: "re-downloads on demand", warn: "Runs bun pm cache rm" },
+  { key: "dev-yarn", dev: "yarn", label: "Yarn cache", action: "clean", note: "re-downloads on demand", warn: "Runs yarn cache clean, a Berry folder goes to Trash" },
+  { key: "dev-pnpm", dev: "pnpm", label: "pnpm store", action: "clean", note: "packages no project links to", warn: "Runs pnpm store prune" },
+  { key: "dev-nuget", dev: "nuget", label: "NuGet caches", action: "clean", note: "packages and download caches", warn: "Runs dotnet nuget locals --clear" },
+  { key: "dev-devtools-mcp", dev: "devtools-mcp", label: "Chrome DevTools MCP", action: "clean", note: "its downloaded Chrome and cache", warn: "Moves to Trash" },
   { key: "agents", label: "Agent caches", action: "clean", note: "Temp, logs & caches — keeps sessions, memories, login", warn: "Permanently deletes agent temp/log/cache dirs", irreversible: true },
   { key: "mise", label: "Mise unused", action: "clean", note: "mise prune + download cache", warn: "Removes tool versions no mise config uses (reinstall to get back)" },
   { key: "docker", label: "Docker (prune)", action: "clean", note: "Stopped containers, dangling images, build cache", warn: "Runs docker system prune (volumes and tagged images are kept)" },
@@ -79,6 +79,22 @@ var CLEANUP_KEYS = ["pacman", "coredump", "trash", "docker", "browser", "aur", "
 // is empty (or not measured yet), so tools you don't use stay out of sight.
 function cleanupRows(loaded, status) {
   return CLEANUP_ROWS.filter(function(r) { return !r.dev || (loaded && cleanupMb(status, r.key) > 0) })
+}
+
+// The folders a dev row would touch (~ form), as the backend resolved them
+// from the tool, and the ones it refuses (outside $HOME or behind a symlink).
+function devPaths(status, row) {
+  var all = status && status.devPaths && row ? status.devPaths[row.dev] : null
+  return all || []
+}
+
+function devSkipped(status, row) {
+  var all = status && status.devSkipped && row ? status.devSkipped[row.dev] : null
+  return all || []
+}
+
+function homePaths(paths) {
+  return paths.map(Model.homePath).join(", ")
 }
 
 // A dev cache whose tool is gone (cleanup-status dev-orphans).
@@ -263,8 +279,14 @@ function cleanupSubtitle(row, loaded, status) {
     var versions = String(status.misePrunable).split(" ").filter(function(v) { return v !== "" })
     note = versions.slice(0, 3).join(", ") + (versions.length > 3 ? " +" + (versions.length - 3) + " more" : "") + " · " + note
   }
-  if (devCacheOrphan(status, row))
-    note = (row.dev === "nuget" ? "no dotnet SDK, leftovers" : row.dev + " is not installed, leftovers") + " · goes to Trash"
+  if (row.dev) {
+    var shown = devPaths(status, row)
+    var skipped = devSkipped(status, row)
+    if (devCacheOrphan(status, row))
+      note = (row.dev === "nuget" ? "no dotnet SDK, leftovers" : row.dev + " is not installed, leftovers") + " · goes to Trash"
+    if (shown.length > 0) note = homePaths(shown) + " · " + note
+    if (skipped.length > 0) note += " · not touched, outside your home folder or a symlink: " + homePaths(skipped)
+  }
   if (row.key === "agents" && status.agentsRunning)
     note = "skips running " + status.agentsRunning.split(" ").join(", ") + " · " + note
   return note !== "" ? size + " · " + note : size
@@ -295,7 +317,9 @@ function fileArmedText() {
 }
 
 function cleanupArmedText(row, status) {
-  if (devCacheOrphan(status, row)) return confirmHint("Moves the " + row.label + " leftovers to Trash")
+  var shown = row.dev ? homePaths(devPaths(status, row)) : ""
+  if (devCacheOrphan(status, row)) return confirmHint("Moves the " + row.label + " leftovers to Trash" + (shown !== "" ? ": " + shown : ""))
+  if (shown !== "") return confirmHint(row.warn + ": " + shown)
   return confirmHint(row.warn || ("Deletes " + row.label.toLowerCase()))
 }
 
@@ -390,7 +414,15 @@ function rowAction(ctx, item) {
   }
   if (ctx.tab === "cleanup") {
     if (cleanupMb(ctx.cleanupStatus, item.key) <= 0) return null
-    return { args: ["cleanup-run", item.key], message: "Cleaning " + cleanupLabel(item.key) + "…" }
+    var args = ["cleanup-run", item.key]
+    // A dev cache runs on the folders that were shown: the backend refuses
+    // if they are not the ones it resolves now.
+    if (item.dev) {
+      var confirmed = devPaths(ctx.cleanupStatus, item)
+      if (confirmed.length === 0) return null
+      args = args.concat(confirmed)
+    }
+    return { args: args, message: "Cleaning " + cleanupLabel(item.key) + "…" }
   }
   return null
 }

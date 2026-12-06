@@ -727,7 +727,9 @@ cleanup_run() {
       safe_clear_dir "$HOME/.cache/paru"
       ;;
     dev-pip|dev-npm|dev-cargo|dev-go|dev-bun|dev-yarn|dev-pnpm|dev-nuget|dev-devtools-mcp)
-      dev_cache_clean "${1#dev-}" ;;
+      dev_target=${1#dev-}
+      shift
+      dev_cache_clean "$dev_target" "$@" ;;
     agents) agents_cache_clean ;;
     mise) mise_unused_clean ;;
     journal) pkexec journalctl --vacuum-size=100M ;;
@@ -899,23 +901,26 @@ open_dir() {
 }
 
 # ---------------------------------------------------------------- dev caches
-# One Cleanup row per tool: key|tool|paths (colon-separated, what the row
-# measures). With the tool installed its own command clears the cache; with
-# the tool gone the folders are leftovers and go to the Trash. NuGet counts
-# as gone when dotnet has no SDK (a runtime alone never fills it).
-dev_cache_catalog() {
-  local c="${XDG_CACHE_HOME:-$HOME/.cache}"
-  cat <<CATALOG
-pip|pip|$c/pip
-npm|npm|$HOME/.npm/_cacache:$HOME/.npm/_npx
-cargo|cargo|$HOME/.cargo/registry
-go|go|$HOME/go/pkg/mod:$c/go-build
-bun|bun|$HOME/.bun/install/cache
-yarn|yarn|$c/yarn:$HOME/.yarn/berry/cache
-pnpm|pnpm|$HOME/.local/share/pnpm/store
-nuget|dotnet|$HOME/.nuget/packages:$HOME/.local/share/NuGet
-devtools-mcp|-|$c/chrome-devtools-mcp
-CATALOG
+# One Cleanup row per tool. Where a cache lives is the tool's own business
+# (npm config, GOMODCACHE, PIP_CACHE_DIR, ...), so each tool is asked, with a
+# read-only query run from $HOME, and the answer is what the row measures,
+# what the confirm shows and what Clean may touch: cleanup-run takes the
+# folders you confirmed, asks again and refuses if they are not exactly the
+# same. A folder that resolves outside $HOME or through a symlink is shown as
+# skipped and never touched. With the tool installed its own command clears
+# the cache, pinned to the confirmed folder (flag or environment variable,
+# so it cannot act on another one); with the tool gone (NuGet: dotnet
+# without an SDK) the folders are leftovers and go to the Trash. A tool that
+# fails is reported with its exit code and last line, never hidden.
+DEV_KEYS="pip npm cargo go bun yarn pnpm nuget devtools-mcp"
+
+# The command that owns a row's cache ("-": none, Trash only).
+dev_tool_of() {
+  case "$1" in
+    nuget) echo dotnet ;;
+    devtools-mcp) echo - ;;
+    *) echo "$1" ;;
+  esac
 }
 
 dev_tool_present() {
@@ -929,80 +934,236 @@ dev_tool_present() {
   esac
 }
 
-dev_paths_mb() {
+# One read-only tool query from $HOME: no stdin, no network downloads of a
+# package manager through corepack, no first-run files, 15 s at most.
+dev_query() {
+  (
+    cd "$HOME" 2>/dev/null || exit 1
+    export COREPACK_ENABLE_NETWORK=0 COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+    export DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
+    timeout 15 "$@" </dev/null 2>/dev/null
+  )
+}
+
+dev_first() { dev_query "$@" | head -n1 | tr -d '\r' || true; }
+
+# role<TAB>path of where a cache lives without asking the tool (its default,
+# honouring the environment variables the tool itself reads). present=1
+# keeps NuGet's two folders apart, present=0 takes its whole data folder.
+dev_defaults() { # KEY PRESENT
+  local c="${XDG_CACHE_HOME:-$HOME/.cache}" d="${XDG_DATA_HOME:-$HOME/.local/share}"
+  local npm="${npm_config_cache:-$HOME/.npm}" gopath="${GOPATH:-$HOME/go}"
+  case "$1" in
+    pip) printf 'cache\t%s\n' "${PIP_CACHE_DIR:-$c/pip}" ;;
+    npm) printf 'cache\t%s\nnpx\t%s\n' "$npm/_cacache" "$npm/_npx" ;;
+    cargo) printf 'registry\t%s\n' "${CARGO_HOME:-$HOME/.cargo}/registry" ;;
+    go) printf 'modcache\t%s\ngocache\t%s\n' "${GOMODCACHE:-${gopath%%:*}/pkg/mod}" "${GOCACHE:-$c/go-build}" ;;
+    bun) printf 'cache\t%s\n' "${BUN_INSTALL_CACHE_DIR:-${BUN_INSTALL:-$HOME/.bun}/install/cache}" ;;
+    yarn) printf 'cache\t%s\nberry\t%s\n' "$c/yarn" "$HOME/.yarn/berry/cache" ;;
+    pnpm) printf 'store\t%s\n' "$d/pnpm/store" ;;
+    nuget)
+      printf 'global-packages\t%s\n' "${NUGET_PACKAGES:-$HOME/.nuget/packages}"
+      if [[ "$2" -eq 1 ]]; then
+        printf 'http-cache\t%s\nplugins-cache\t%s\n' "$d/NuGet/v3-cache" "$d/NuGet/plugins-cache"
+      else
+        printf 'data\t%s\n' "$d/NuGet"
+      fi
+      ;;
+    devtools-mcp) printf 'cache\t%s\n' "$c/chrome-devtools-mcp" ;;
+    *) return 0 ;;
+  esac
+}
+
+# Can the tool's own command clear this role (only then it is not Trash)?
+dev_role_has_command() { # KEY ROLE
+  case "$1:$2" in
+    pip:cache|npm:cache|go:modcache|go:gocache|bun:cache|yarn:cache|pnpm:store) return 0 ;;
+    nuget:global-packages|nuget:http-cache|nuget:plugins-cache|nuget:temp) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# What a row's cache is, line by line, tab separated:
+#   meta  present  0|1          the tool is installed (and has an SDK for dotnet)
+#   tool  ROLE  PATH            cleared by the tool's command, pinned to PATH
+#   trash ROLE  PATH            moved to the Trash
+#   skipped ROLE PATH           outside $HOME or behind a symlink: never touched
+# Folders that do not exist are left out. The tool's answer wins over the
+# default, a missing or failed answer falls back to the default.
+dev_resolve() {
+  local key="$1" tool present=0 berry=0 role path kind line ver
+  local -A found=() seen=()
+  local -a roles=() q=()
+  tool=$(dev_tool_of "$key")
+  dev_tool_present "$tool" && present=1
+  printf 'meta\tpresent\t%s\n' "$present"
+  if [[ "$present" -eq 1 ]]; then
+    case "$key" in
+      pip) found[cache]=$(dev_first pip cache dir) ;;
+      npm)
+        path=$(dev_first npm config get cache)
+        if [[ "$path" == /* ]]; then found[cache]="${path%/}/_cacache"; found[npx]="${path%/}/_npx"; fi
+        ;;
+      go)
+        mapfile -t q < <(dev_query go env GOMODCACHE GOCACHE | tr -d '\r')
+        found[modcache]=${q[0]:-}; found[gocache]=${q[1]:-}
+        ;;
+      bun) found[cache]=$(dev_first bun pm cache) ;;
+      yarn)
+        ver=$(dev_first yarn --version)
+        if [[ "$ver" == 1.* ]]; then
+          found[cache]=$(dev_first yarn cache dir)
+        elif [[ -n "$ver" ]]; then
+          berry=1
+          found[cache]=$(dev_first yarn config get cacheFolder)
+        fi
+        ;;
+      pnpm) found[store]=$(dev_first pnpm store path) ;;
+      nuget)
+        while IFS= read -r line; do
+          line=${line#info : }
+          [[ "$line" =~ ^([a-z-]+):\ (/.*)$ ]] && found[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
+        done < <(dev_query dotnet nuget locals all --list | tr -d '\r')
+        ;;
+      *) ;;
+    esac
+  fi
+  while IFS=$'\t' read -r role path; do
+    roles+=("$role")
+    [[ -n "${found[$role]:-}" ]] || found[$role]=$path
+  done < <(dev_defaults "$key" "$present")
+  [[ "$key" == nuget && -n "${found[temp]:-}" ]] && roles+=(temp)
+  for role in "${roles[@]}"; do
+    path=${found[$role]:-}
+    [[ "$path" == /* && "$path" != *$'\t'* && "$path" != *$'\n'* ]] || continue
+    while [[ "$path" == */ && "$path" != / ]]; do path=${path%/}; done
+    [[ -z "${seen[$path]:-}" ]] || continue
+    seen[$path]=1
+    [[ -e "$path" || -L "$path" ]] || continue
+    if [[ ! -d "$path" ]] || ! home_target "$path" >/dev/null; then
+      printf 'skipped\t%s\t%s\n' "$role" "$path"
+      continue
+    fi
+    kind=trash
+    # Yarn Berry's folder has no clean command that takes a path: Trash.
+    if [[ "$present" -eq 1 && "$berry" -eq 0 ]] && dev_role_has_command "$key" "$role"; then kind=tool; fi
+    printf '%s\t%s\t%s\n' "$kind" "$role" "$path"
+  done
+}
+
+dev_paths_mb() { # PATH...
   local total=0 d size
-  local -a ds
-  IFS=: read -r -a ds <<<"$1"
-  for d in "${ds[@]}"; do
-    [[ -L "$d" ]] && continue
+  for d in "$@"; do
     size=$(dir_size_mb "$d")
     total=$((total + ${size:-0}))
   done
   echo "$total"
 }
 
-# dev-KEY<TAB>MiB per tool, then dev-orphans<TAB>keys whose tool is gone.
+# dev-KEY<TAB>MiB per tool, dev-path-KEY<TAB>PATH for every folder the row
+# would touch, dev-skipped-KEY<TAB>PATH for those it refuses, then
+# dev-orphans<TAB>keys whose tool is gone. The tools are asked in parallel.
 dev_cache_status() {
-  local key tool paths mb orphans=""
-  while IFS='|' read -r key tool paths; do
-    mb=$(dev_paths_mb "$paths")
+  local work key kind role path present tool orphans="" mb
+  local -a paths skipped
+  work=$(mktemp -d "${TMPDIR:-/tmp}/tidy-dev.XXXXXX")
+  for key in $DEV_KEYS; do
+    dev_resolve "$key" > "$work/$key" 2>/dev/null &
+  done
+  wait
+  for key in $DEV_KEYS; do
+    paths=(); skipped=(); present=0
+    while IFS=$'\t' read -r kind role path; do
+      case "$kind" in
+        meta) present=$path ;;
+        tool|trash) paths+=("$path") ;;
+        skipped) skipped+=("$path") ;;
+        *) ;;
+      esac
+    done < "$work/$key"
+    mb=0
+    [[ "${#paths[@]}" -gt 0 ]] && mb=$(dev_paths_mb "${paths[@]}")
     printf 'dev-%s\t%s\n' "$key" "$mb"
-    if [[ "$tool" != "-" && "$mb" -gt 0 ]] && ! dev_tool_present "$tool"; then
-      orphans+="${orphans:+ }$key"
-    fi
-  done < <(dev_cache_catalog)
+    for path in "${paths[@]}"; do printf 'dev-path-%s\t%s\n' "$key" "$path"; done
+    for path in "${skipped[@]}"; do printf 'dev-skipped-%s\t%s\n' "$key" "$path"; done
+    tool=$(dev_tool_of "$key")
+    if [[ "$tool" != "-" && "$mb" -gt 0 && "$present" -eq 0 ]]; then orphans+="${orphans:+ }$key"; fi
+    rm -f "$work/$key"
+  done
+  rmdir "$work" 2>/dev/null || true
   printf 'dev-orphans\t%s\n' "$orphans"
 }
 
-dev_trash_paths() {
-  local d target moved=0
-  local -a ds
-  IFS=: read -r -a ds <<<"$1"
-  for d in "${ds[@]}"; do
-    [[ -d "$d" ]] || continue
-    target=$(home_target "$d") || continue
-    # Go's module cache is read-only, which a move across filesystems trips on.
-    [[ "$target" == */pkg/mod ]] && chmod -R u+w -- "$target" 2>/dev/null
-    trash_home "$target" || return 1
-    moved=1
-  done
-  [[ "$moved" -eq 1 ]]
+# Runs the tool's own command from $HOME and says so when it fails (exit
+# code and its last line on stderr); nothing is thrown away.
+dev_run() { # LABEL CMD...
+  local label="$1" out rc=0 last
+  shift
+  out=$(cd "$HOME" && COREPACK_ENABLE_NETWORK=0 COREPACK_ENABLE_DOWNLOAD_PROMPT=0 timeout 600 "$@" </dev/null 2>&1) || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    last=$(tail -n1 <<<"$out" | tr -d '\r')
+    echo "tidy: $label failed (exit $rc)${last:+: $last}" >&2
+    return 1
+  fi
 }
 
+dev_trash_one() { # ROLE PATH
+  local target
+  target=$(home_target "$2") && [[ -d "$target" ]] || { echo "tidy: $2 is no longer a folder in your home folder" >&2; return 1; }
+  # Go's module cache is read-only, which a move across filesystems trips on.
+  [[ "$1" == modcache ]] && chmod -R u+w -- "$target" 2>/dev/null
+  trash_home "$target" || { echo "tidy: could not move $2 to Trash" >&2; return 1; }
+}
+
+# dev_cache_clean KEY PATH...: PATH... are the folders the confirm showed.
 dev_cache_clean() {
-  local want="$1" key tool paths
-  while IFS='|' read -r key tool paths; do
-    [[ "$key" == "$want" ]] || continue
-    if dev_tool_present "$tool"; then
-      case "$key" in
-        pip) pip cache purge </dev/null >/dev/null 2>&1 || true ;;
-        npm)
-          npm cache clean --force </dev/null >/dev/null 2>&1 || true
-          dev_trash_paths "$HOME/.npm/_npx" || true
-          ;;
-        go) go clean -cache -modcache </dev/null >/dev/null 2>&1 || true ;;
-        bun) bun pm cache rm </dev/null >/dev/null 2>&1 || true ;;
-        yarn)
-          yarn cache clean </dev/null >/dev/null 2>&1 || true
-          dev_trash_paths "$HOME/.yarn/berry/cache" || true
-          ;;
-        pnpm) pnpm store prune </dev/null >/dev/null 2>&1 || true ;;
-        nuget) dotnet nuget locals all --clear </dev/null >/dev/null 2>&1 || true ;;
-        *)
-          # cargo has no cache command of its own: the registry re-downloads.
-          dev_trash_paths "$paths" || return 1
-          echo "tidy: moved the $key cache to Trash"
-          return 0
-          ;;
-      esac
-      echo "tidy: $key cleared its cache"
-      return 0
-    fi
-    dev_trash_paths "$paths" || return 1
-    echo "tidy: moved the $key leftovers to Trash"
-    return 0
-  done < <(dev_cache_catalog)
-  exit 1
+  local key="$1" kind role path present=0 ran=0 moved=0 want got p
+  shift
+  case " $DEV_KEYS " in *" $key "*) ;; *) exit 1 ;; esac
+  [[ "$#" -gt 0 ]] || { echo "refusing: no confirmed cache folders, refresh the list" >&2; exit 2; }
+  local -A rkind=() rpath=()
+  local -a order=()
+  while IFS=$'\t' read -r kind role path; do
+    case "$kind" in
+      meta) present=$path ;;
+      tool|trash) rkind[$role]=$kind; rpath[$role]=$path; order+=("$role") ;;
+      *) ;;
+    esac
+  done < <(dev_resolve "$key")
+  want=$(printf '%s\n' "$@" | sort)
+  got=$(for role in "${order[@]}"; do printf '%s\n' "${rpath[$role]}"; done | sort)
+  if [[ "$want" != "$got" ]]; then
+    echo "refusing: the cache folders changed since the list was read, refresh it" >&2
+    exit 2
+  fi
+  for role in "${order[@]}"; do
+    p=${rpath[$role]}
+    [[ "${rkind[$role]}" == tool ]] || continue
+    ran=1
+    case "$key:$role" in
+      pip:cache) dev_run pip env PIP_CACHE_DIR="$p" pip cache purge ;;
+      npm:cache) dev_run npm npm cache clean --force --cache "${p%/_cacache}" ;;
+      go:modcache) dev_run go env GOMODCACHE="$p" go clean -modcache ;;
+      go:gocache) dev_run go env GOCACHE="$p" go clean -cache ;;
+      bun:cache) dev_run bun env BUN_INSTALL_CACHE_DIR="$p" bun pm cache rm ;;
+      yarn:cache) dev_run yarn yarn cache clean --cache-folder "$p" ;;
+      pnpm:store) dev_run pnpm pnpm store prune --store-dir "$p" ;;
+      nuget:global-packages) dev_run dotnet env NUGET_PACKAGES="$p" dotnet nuget locals global-packages --clear ;;
+      nuget:http-cache) dev_run dotnet env NUGET_HTTP_CACHE_PATH="$p" dotnet nuget locals http-cache --clear ;;
+      nuget:plugins-cache) dev_run dotnet env NUGET_PLUGINS_CACHE_PATH="$p" dotnet nuget locals plugins-cache --clear ;;
+      nuget:temp) dev_run dotnet env NUGET_SCRATCH="$p" dotnet nuget locals temp --clear ;;
+      *) echo "tidy: no command for $key $role" >&2; exit 1 ;;
+    esac || exit 1
+  done
+  for role in "${order[@]}"; do
+    [[ "${rkind[$role]}" == trash ]] || continue
+    dev_trash_one "$role" "${rpath[$role]}" || exit 1
+    moved=1
+  done
+  if [[ "$ran" -eq 1 ]]; then echo "tidy: $key cleared its cache"
+  elif [[ "$present" -eq 0 && "$(dev_tool_of "$key")" != "-" ]]; then echo "tidy: moved the $key leftovers to Trash"
+  elif [[ "$moved" -eq 1 ]]; then echo "tidy: moved the $key cache to Trash"
+  else echo "refusing: nothing to clean for $key" >&2; exit 2; fi
 }
 
 # ---------------------------------------------------------------- leftovers
@@ -1238,6 +1399,7 @@ leftovers_open() {
 # ~ allowed, # comments) or, without that file, ~/Work, ~/work, ~/projects,
 # ~/Projects, ~/code, ~/src, ~/dev and ~/repos.
 BUILD_MAX_AGE_DAYS=14
+BUILD_MIN_MIB=50   # the list's default floor: a display filter, not a safety rule
 
 build_roots() {
   local home file line p
@@ -1262,22 +1424,34 @@ build_roots() {
   done | awk '!seen[$0]++'
 }
 
+# The one test a target/ folder must pass to be listed and, again, right
+# before it is cleaned: a real folder named target, a real Cargo.toml beside
+# it and nothing in it changed for BUILD_MAX_AGE_DAYS (a build running now,
+# or one that just finished, is not stale). The listing also hides folders
+# under MIN_MIB; cleaning passes 0, as a folder that shrank is as stale as
+# before. Prints bytes and the newest change (seconds); fails otherwise.
+build_stale() { # TARGET MIN_MIB
+  local t="$1" min="$2" proj mtime bytes cutoff
+  [[ -d "$t" && ! -L "$t" && "${t##*/}" == target && "$t" != *$'\t'* ]] || return 1
+  proj=${t%/target}
+  [[ -f "$proj/Cargo.toml" && ! -L "$proj/Cargo.toml" ]] || return 1
+  cutoff=$(($(date +%s) - BUILD_MAX_AGE_DAYS * 86400))
+  mtime=$(newest_mtime "$t")
+  [[ "$mtime" -le "$cutoff" ]] || return 1
+  bytes=$(bytes_of "$t")
+  [[ "${bytes:-0}" -ge $((min * 1048576)) ]] || return 1
+  printf '%s\t%s\n' "$bytes" "$mtime"
+}
+
 # builddirs-list [MIN_MIB]  ->  bytes \t mtime \t target path
 builddirs_list() {
-  local min="${1:-50}" root t proj mtime bytes cutoff
+  local min="${1:-$BUILD_MIN_MIB}" root t stale
   [[ "$min" =~ ^[1-9][0-9]{0,6}$ ]] || { echo "refusing: invalid size '$min'" >&2; exit 2; }
-  cutoff=$(($(date +%s) - BUILD_MAX_AGE_DAYS * 86400))
   while IFS= read -r root; do
     find "$root" -xdev \( -name .git -o -name node_modules \) -prune -o -type d -name target -print -prune 2>/dev/null || true
   done < <(build_roots) | awk '!seen[$0]++' | while IFS= read -r t; do
-    [[ -L "$t" || "$t" == *$'\t'* ]] && continue
-    proj=${t%/target}
-    [[ -f "$proj/Cargo.toml" && ! -L "$proj/Cargo.toml" ]] || continue
-    mtime=$(newest_mtime "$t")
-    [[ "$mtime" -le "$cutoff" ]] || continue
-    bytes=$(bytes_of "$t")
-    [[ "${bytes:-0}" -ge $((min * 1048576)) ]] || continue
-    printf '%s\t%s\t%s\n' "$bytes" "$mtime" "$t"
+    stale=$(build_stale "$t" "$min") || continue
+    printf '%s\t%s\n' "$stale" "$t"
   done | sort -t $'\t' -k1,1nr | head -200 || true
 }
 
@@ -1295,17 +1469,29 @@ builddir_target() {
 
 # cargo clean on exactly that folder (CARGO_TARGET_DIR pins it, offline, no
 # toolchain downloads); whatever is left, or no cargo, goes to the Trash.
+# The list may be minutes old: the folder is in the roots, has its
+# Cargo.toml and has been still for 14 days, checked again now with the
+# listing's own test (a build started since, or a Cargo.toml gone, refuse). A failing cargo
+# is said in the result before the fallback moves what is left (the age is
+# not asked again then: cargo's own deletions touch the folder).
 builddirs_clean() {
   [[ "$#" -eq 0 ]] && exit 0
-  local target proj
+  local target proj out rc=0 last why=""
   target=$(builddir_target "$1") || { echo "refusing: not a Rust target folder in your build roots" >&2; exit 2; }
+  build_stale "$target" 0 >/dev/null || {
+    echo "refusing: ${target%/target} is no longer a stale build (changed in the last $BUILD_MAX_AGE_DAYS days or no Cargo.toml), refresh the list" >&2
+    exit 2
+  }
   proj=${target%/target}
   if command -v cargo >/dev/null 2>&1; then
-    (cd "$proj" && CARGO_TARGET_DIR="$target" RUSTUP_AUTO_INSTALL=0 cargo clean --offline --manifest-path "$proj/Cargo.toml" </dev/null >/dev/null 2>&1) || true
-    if [[ ! -e "$target" ]]; then echo "tidy: cargo clean in ${proj##*/}"; return 0; fi
+    out=$(cd "$proj" && CARGO_TARGET_DIR="$target" RUSTUP_AUTO_INSTALL=0 timeout 600 cargo clean --offline --manifest-path "$proj/Cargo.toml" </dev/null 2>&1) || rc=$?
+    if [[ "$rc" -eq 0 && ! -e "$target" ]]; then echo "tidy: cargo clean in ${proj##*/}"; return 0; fi
+    last=$(tail -n1 <<<"$out" | tr -d '\r')
+    why="cargo clean failed (exit $rc)${last:+: $last}, "
+    [[ -d "$target" ]] || { echo "tidy: $why""nothing left to move" >&2; exit 1; }
   fi
   trash_home "$target" || exit 1
-  echo "tidy: moved ${proj##*/}/target to Trash"
+  echo "tidy: ${why}moved ${proj##*/}/target to Trash"
 }
 
 builddirs_open() {

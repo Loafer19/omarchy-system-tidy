@@ -18,6 +18,7 @@ case "${1:-}" in
   cleanup-status) printf '%s\n' 'pacman	312' 'pacman-total	4210' 'coredump	1480' 'trash	240' \
     'docker	0' 'browser	1630' 'aur	520' 'dev-pip	0' 'dev-npm	412' 'dev-cargo	348' 'dev-go	0' \
     'dev-bun	1290' 'dev-yarn	0' 'dev-pnpm	0' 'dev-nuget	2870' 'dev-devtools-mcp	0' 'dev-orphans	nuget' \
+    'dev-path-npm	/home/you/.npm/_cacache' 'dev-path-cargo	/home/you/.cargo/registry' 'dev-path-bun	/home/you/.bun/install/cache' 'dev-path-nuget	/home/you/.nuget/packages' \
     'agents	14' 'agents-running	' 'mise	410' 'mise-prunable	node@20.11.0 python@3.11.7' \
     'journal	64.0' 'journal-total	164.0' ;;
   snapshots-configs) echo root ;;

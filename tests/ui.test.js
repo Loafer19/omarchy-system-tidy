@@ -69,21 +69,41 @@ eq("backend knows every disk verb", ["leftovers", "builddirs", "backups"].map(v 
   .reduce((a, b) => a.concat(b), []).filter(v => caseLabels.indexOf(v) < 0), [])
 
 // --- Rows: dev caches and mise -------------------------------------------------
-const devStatus = Model.parseCleanupStatus("dev-npm\t281\ndev-bun\t2399\ndev-nuget\t4000\ndev-orphans\tbun nuget\nmise\t410\nmise-prunable\tnode@18.0.0 python@3.10.2 go@1.21.0 rust@1.70.0\n")
+const devStatus = Model.parseCleanupStatus([
+  "dev-npm\t281", "dev-path-npm\t/home/u/.npm/_cacache", "dev-path-npm\t/home/u/.npm/_npx",
+  "dev-bun\t2399", "dev-path-bun\t/home/u/.bun/install/cache",
+  "dev-nuget\t4000", "dev-path-nuget\t/home/u/.nuget/packages", "dev-path-nuget\t/home/u/.local/share/NuGet",
+  "dev-go\t900", "dev-path-go\t/home/u/go/pkg/mod", "dev-skipped-go\t/mnt/big/gocache",
+  "dev-orphans\tbun nuget", "mise\t410",
+  "mise-prunable\tnode@18.0.0 python@3.10.2 go@1.21.0 rust@1.70.0", ""].join("\n"))
 eq("cleanupRows: empty dev caches hidden, others always", R.cleanupRows(true, devStatus).map(r => r.key),
-  ["pacman", "aur", "dev-npm", "dev-bun", "dev-nuget", "agents", "mise", "docker", "browser", "coredump", "journal", "trash"])
+  ["pacman", "aur", "dev-npm", "dev-go", "dev-bun", "dev-nuget", "agents", "mise", "docker", "browser", "coredump", "journal", "trash"])
 eq("cleanupRows: no dev rows before measuring", R.cleanupRows(false, devStatus).filter(r => r.dev).length, 0)
-eq("cleanupTotalMb counts dev rows", R.cleanupTotalMb(devStatus), 281 + 2399 + 4000 + 410)
+eq("cleanupTotalMb counts dev rows", R.cleanupTotalMb(devStatus), 281 + 900 + 2399 + 4000 + 410)
 const drow = k => R.CLEANUP_ROWS.filter(r => r.key === k)[0]
-eq("dev subtitle with the tool", R.cleanupSubtitle(drow("dev-npm"), true, devStatus), "281.0 MiB · ~/.npm cache and npx, re-downloads on demand")
-eq("dev subtitle, tool gone", R.cleanupSubtitle(drow("dev-bun"), true, devStatus), "2.34 GiB · bun is not installed, leftovers · goes to Trash")
-eq("dev subtitle, dotnet without SDK", R.cleanupSubtitle(drow("dev-nuget"), true, devStatus), "3.91 GiB · no dotnet SDK, leftovers · goes to Trash")
-eq("dev armed text: tool vs leftovers", [R.cleanupArmedText(drow("dev-npm"), devStatus), R.cleanupArmedText(drow("dev-bun"), devStatus)],
-  ["Runs npm cache clean, npx folders go to Trash — again to confirm", "Moves the Bun cache leftovers to Trash — again to confirm"])
+eq("devPaths and devSkipped come from the status", [R.devPaths(devStatus, drow("dev-npm")), R.devSkipped(devStatus, drow("dev-go")), R.devPaths(devStatus, drow("dev-pip")), R.devPaths(null, drow("dev-npm"))],
+  [["/home/u/.npm/_cacache", "/home/u/.npm/_npx"], ["/mnt/big/gocache"], [], []])
+eq("dev subtitle shows the resolved folders", R.cleanupSubtitle(drow("dev-npm"), true, devStatus), "281.0 MiB · ~/.npm/_cacache, ~/.npm/_npx · cache and npx, re-download on demand")
+eq("dev subtitle, tool gone", R.cleanupSubtitle(drow("dev-bun"), true, devStatus), "2.34 GiB · ~/.bun/install/cache · bun is not installed, leftovers · goes to Trash")
+eq("dev subtitle, dotnet without SDK", R.cleanupSubtitle(drow("dev-nuget"), true, devStatus), "3.91 GiB · ~/.nuget/packages, ~/.local/share/NuGet · no dotnet SDK, leftovers · goes to Trash")
+eq("dev subtitle says what it will not touch", R.cleanupSubtitle(drow("dev-go"), true, devStatus),
+  "900.0 MiB · ~/go/pkg/mod · module and build cache, rebuilt on demand · not touched, outside your home folder or a symlink: /mnt/big/gocache")
+eq("dev armed text names the folders", [R.cleanupArmedText(drow("dev-npm"), devStatus), R.cleanupArmedText(drow("dev-bun"), devStatus), R.cleanupArmedText(drow("dev-go"), devStatus)],
+  ["Runs npm cache clean, an npx folder goes to Trash: ~/.npm/_cacache, ~/.npm/_npx — again to confirm",
+   "Moves the Bun cache leftovers to Trash: ~/.bun/install/cache — again to confirm",
+   "Runs go clean -modcache and -cache: ~/go/pkg/mod — again to confirm"])
+eq("armed text without resolved folders falls back", R.cleanupArmedText(drow("dev-bun"), Model.parseCleanupStatus("dev-orphans\tbun\n")), "Moves the Bun cache leftovers to Trash — again to confirm")
 eq("mise subtitle names what prune drops", R.cleanupSubtitle(drow("mise"), true, devStatus), "410.0 MiB · node@18.0.0, python@3.10.2, go@1.21.0 +1 more · mise prune + download cache")
-eq("rowAction dev cache", R.rowAction({ tab: "cleanup", cleanupLoaded: true, cleanupStatus: devStatus }, drow("dev-bun")), { args: ["cleanup-run", "dev-bun"], message: "Cleaning Bun cache…" })
+eq("rowAction dev cache passes the confirmed folders", [
+  R.rowAction({ tab: "cleanup", cleanupLoaded: true, cleanupStatus: devStatus }, drow("dev-bun")),
+  R.rowAction({ tab: "cleanup", cleanupLoaded: true, cleanupStatus: devStatus }, drow("dev-npm")).args,
+  R.rowAction({ tab: "cleanup", cleanupLoaded: true, cleanupStatus: Model.parseCleanupStatus("dev-bun\t5\n") }, drow("dev-bun"))], [
+  { args: ["cleanup-run", "dev-bun", "/home/u/.bun/install/cache"], message: "Cleaning Bun cache…" },
+  ["cleanup-run", "dev-npm", "/home/u/.npm/_cacache", "/home/u/.npm/_npx"],
+  null])
+eq("rowAction non-dev cleanup row carries no folders", R.rowAction({ tab: "cleanup", cleanupLoaded: true, cleanupStatus: Model.parseCleanupStatus("aur\t5\n") }, drow("aur")).args, ["cleanup-run", "aur"])
 eq("cleanup texts end without a period", R.CLEANUP_ROWS.map(r => [r.label, r.note, r.warn]).reduce((a, b) => a.concat(b), [])
-  .concat([R.cleanupSubtitle(drow("dev-bun"), true, devStatus), R.cleanupSubtitle(drow("dev-nuget"), true, devStatus)]).filter(t => /\.$/.test(t)), [])
+  .concat(["dev-bun", "dev-nuget", "dev-go", "dev-npm"].map(k => R.cleanupSubtitle(drow(k), true, devStatus)), ["dev-bun", "dev-go", "dev-npm"].map(k => R.cleanupArmedText(drow(k), devStatus))).filter(t => /\.$/.test(t)), [])
 
 // --- Rows: cleanup sizes -------------------------------------------------------
 const status = Model.parseCleanupStatus("pacman\t289\npacman-total\t5498\njournal\t71.4\njournal-total\t171.4\nagents\t6\nagents-running\tcodex claude\n")

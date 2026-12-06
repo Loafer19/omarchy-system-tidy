@@ -79,10 +79,16 @@ var DEV_CACHE_KEYS = ["pip", "npm", "cargo", "go", "bun", "yarn", "pnpm", "nuget
 
 function parseCleanupStatus(text) {
   var rows = parseTsvRows(text, ["key", "mb"])
-  var result = { pacman: 0, coredump: 0, trash: 0, docker: 0, browser: 0, aur: 0, agents: 0, mise: 0, journal: 0, agentsRunning: "", pacmanTotal: 0, journalTotal: 0, devOrphans: "", misePrunable: "" }
+  var result = { pacman: 0, coredump: 0, trash: 0, docker: 0, browser: 0, aur: 0, agents: 0, mise: 0, journal: 0, agentsRunning: "", pacmanTotal: 0, journalTotal: 0, devOrphans: "", misePrunable: "", devPaths: {}, devSkipped: {} }
   for (var d = 0; d < DEV_CACHE_KEYS.length; d++) result["dev-" + DEV_CACHE_KEYS[d]] = 0
   for (var i = 0; i < rows.length; i++) {
-    if (rows[i].key === "journal-total") result.journalTotal = parseFloat(rows[i].mb) || 0
+    var pathKey = /^dev-(path|skipped)-(.+)$/.exec(rows[i].key)
+    if (pathKey) {
+      // dev-path-KEY: a folder the row would touch; dev-skipped-KEY: one it refuses
+      var into = pathKey[1] === "path" ? result.devPaths : result.devSkipped
+      if (!into[pathKey[2]]) into[pathKey[2]] = []
+      if (String(rows[i].mb).charAt(0) === "/") into[pathKey[2]].push(rows[i].mb)
+    } else if (rows[i].key === "journal-total") result.journalTotal = parseFloat(rows[i].mb) || 0
     else if (rows[i].key === "dev-orphans") result.devOrphans = String(rows[i].mb || "").trim()
     else if (rows[i].key === "mise-prunable") result.misePrunable = String(rows[i].mb || "").trim()
     else if (rows[i].key === "pacman-total") result.pacmanTotal = parseFloat(rows[i].mb) || 0

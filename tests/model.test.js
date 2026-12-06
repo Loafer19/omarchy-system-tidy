@@ -54,6 +54,11 @@ eq("parseCleanupStatus: dev rows, orphans, mise list", (() => {
   const x = M.parseCleanupStatus("dev-npm\t281\ndev-nuget\t4000\ndev-orphans\tbun nuget\nmise-prunable\tnode@18.0.0 python@3.10.2\ndev\t99\n")
   return [x["dev-npm"], x["dev-nuget"], x["dev-bun"], x.devOrphans, x.misePrunable, x.dev]
 })(), [281, 4000, 0, "bun nuget", "node@18.0.0 python@3.10.2", undefined])
+eq("parseCleanupStatus: resolved dev folders and skipped ones", (() => {
+  const x = M.parseCleanupStatus("dev-npm\t4\ndev-path-npm\t/home/u/.npm/_cacache\ndev-path-npm\t/home/u/.npm/_npx\ndev-skipped-go\t/mnt/x\ndev-path-bun\trelative/bad\ndev-path-bun\t\n")
+  return [x.devPaths.npm, x.devSkipped.go, x.devPaths.bun, x["dev-path-npm"], x["dev-skipped-go"]]
+})(), [["/home/u/.npm/_cacache", "/home/u/.npm/_npx"], ["/mnt/x"], [], undefined, undefined])
+eq("parseCleanupStatus: no folders by default", [M.parseCleanupStatus("").devPaths, M.parseCleanupStatus("").devSkipped], [{}, {}])
 eq("parseCleanupStatus: every dev key starts at 0", M.DEV_CACHE_KEYS.map(k => M.parseCleanupStatus("")["dev-" + k]), M.DEV_CACHE_KEYS.map(() => 0))
 
 // --- formatting ------------------------------------------------------------
