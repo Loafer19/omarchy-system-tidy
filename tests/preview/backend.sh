@@ -16,8 +16,10 @@ case "${1:-}" in
   autostart-list) printf 'example-applet\tenabled\t/etc/xdg/autostart\tsystem\n' ;;
   systemd-list) printf 'example.service\tenabled\tservice\n' ;;
   cleanup-status) printf '%s\n' 'pacman	312' 'pacman-total	4210' 'coredump	1480' 'trash	240' \
-    'docker	0' 'browser	1630' 'aur	520' 'dev	760' 'agents	14' 'agents-running	' \
-    'mise	410' 'journal	64.0' 'journal-total	164.0' ;;
+    'docker	0' 'browser	1630' 'aur	520' 'dev-pip	0' 'dev-npm	412' 'dev-cargo	348' 'dev-go	0' \
+    'dev-bun	1290' 'dev-yarn	0' 'dev-pnpm	0' 'dev-nuget	2870' 'dev-devtools-mcp	0' 'dev-orphans	nuget' \
+    'agents	14' 'agents-running	' 'mise	410' 'mise-prunable	node@20.11.0 python@3.11.7' \
+    'journal	64.0' 'journal-total	164.0' ;;
   snapshots-configs) echo root ;;
   snapshots-list) printf '%s\n' \
     'root	41	2026-11-30 09:12:44	1932735283	newest	4.6.0' \
@@ -30,5 +32,17 @@ case "${1:-}" in
     '1288490188	1761000000	/home/you/Videos/recording.mkv' \
     '524288000	1759000000	/home/you/Downloads/dataset.tar.zst' \
     '157286400	1757000000	/home/you/Music/live-set.flac' ;;
+  leftovers-list) printf '%s\n' \
+    '1181116006	1758000000	high	Example Chat	/home/you/.config/ExampleChat' \
+    '734003200	1759000000	high	Example IDE	/home/you/.config/ExampleIDE' \
+    '96468992	1762000000	medium		/home/you/.local/share/old-tool' \
+    '12582912	1764500000	low		/home/you/.cache/something' ;;
+  builddirs-list) printf '%s\n' \
+    '9663676416	1761000000	/home/you/Work/example-player/target' \
+    '3221225472	1760000000	/home/you/Work/demo-cli/target' ;;
+  backups-list) printf '%s\n' \
+    '4096	1764000000	omarchy	/home/you/.config/hypr/hyprland.lua.bak.1764000000' \
+    '1843	1763000000	omarchy	/home/you/.config/omarchy/shell.json.bak.1763000000' \
+    '286720	1762000000	plugin	/home/you/.config/omarchy/plugins/.example.plugin.bak.20261101120000' ;;
   *) echo "preview backend: refused ${1:-}" >&2; exit 1 ;;
 esac

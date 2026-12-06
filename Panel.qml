@@ -50,18 +50,20 @@ Panel {
   readonly property var tabs: Rows.TABS
   readonly property var activeFilterChips: Rows.chipsForTab(root.activeTab)
   readonly property bool fileList: root.activeTab === "disk" && Rows.isFileFilter(root.diskFilter) && root.diskItems.length > 0
+  readonly property real diskTotalMb: root.activeTab === "disk" ? Rows.diskTotalMb(root.diskFilter, root.diskItems) : 0
   readonly property var keyHints: Rows.keyHints(root.armedKey !== "", root.activeFilterChips.length > 0, root.fileList)
 
   readonly property var startupItems: Rows.startupItems(root.startupFilter, backendLists.systemdUnits, backendLists.autostartItems)
   readonly property var launchersItems: Rows.launchersItems(root.launchersFilter, backendLists.tuis, backendLists.webapps)
   readonly property var diskItems: Rows.diskItems(root.diskFilter, {
     snapperReady: backendLists.snapperReady, snapshotsLoaded: backendLists.snapshotsLoaded,
-    snapshots: backendLists.snapshots, bigFiles: backendLists.bigFiles
+    snapshots: backendLists.snapshots, bigFiles: backendLists.bigFiles,
+    leftovers: backendLists.leftovers, buildDirs: backendLists.buildDirs, backups: backendLists.backups
   })
 
   readonly property var activeListItems: {
     if (root.activeTab === "packages") return backendLists.packagesFor(root.packagesFilter)
-    if (root.activeTab === "cleanup") return Rows.CLEANUP_ROWS
+    if (root.activeTab === "cleanup") return Rows.cleanupRows(backendLists.cleanupLoaded, backendLists.cleanupStatus)
     if (root.activeTab === "startup") return root.startupItems
     if (root.activeTab === "launchers") return root.launchersItems
     if (root.activeTab === "disk") return root.diskItems
@@ -215,12 +217,12 @@ Panel {
     backendLists.loadSnapshots()
   }
 
-  // o / a click on a large file: its folder in the file manager.
+  // o / a click on a path row: its folder in the file manager.
   function openFolderAt(index) {
     if (!root.fileList || index < 0 || index >= root.diskItems.length) return
     var item = root.diskItems[index]
-    backendLists.openFolder(item.path)
-    footer.flash("Opening " + Model.homePath(item.dir), "done")
+    backendLists.openFolder(Rows.openArgs(item))
+    footer.flash("Opening " + Model.homePath(Rows.openTarget(item)), "done")
   }
 
   function runAction(args, message) {
@@ -386,7 +388,8 @@ Panel {
         separator: true
         hints: root.keyHints
         rightText: root.activeTab === "cleanup" && backendLists.cleanupLoaded
-          ? "≈ " + Model.formatMib(Rows.cleanupTotalMb(backendLists.cleanupStatus)) + " reclaimable" : ""
+          ? "≈ " + Model.formatMib(Rows.cleanupTotalMb(backendLists.cleanupStatus)) + " reclaimable"
+          : (root.diskTotalMb > 0 ? "≈ " + Model.formatMib(root.diskTotalMb) + " reclaimable" : "")
       }
     }
   }

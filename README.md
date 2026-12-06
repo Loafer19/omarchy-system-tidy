@@ -33,6 +33,43 @@ Bar widget that audits clutter and cleans it from one panel.
     folder (200 at most). Trash moves one to the Trash with `gio trash`, so
     it can be restored; nothing is deleted. A click on the row or **o**
     opens its folder.
+  - **Leftovers**: folders in `~/.config`, `~/.cache`, `~/.local/share`
+    and `~/.var/app` whose app is gone, with size, last change and how sure
+    the guess is (see below). Trash moves one folder to the Trash; there is
+    no "clean all". **o** opens the folder.
+  - **Build dirs**: Rust `target/` folders next to a `Cargo.toml`, untouched
+    for 14 days and over 50 MiB, in `~/Work`, `~/work`, `~/projects`,
+    `~/Projects`, `~/code`, `~/src`, `~/dev` and `~/repos`. List your own
+    folders in `~/.config/yoyo.system-tidy/roots` (one per line, `~` works,
+    `#` comments; it replaces the defaults). Clean runs `cargo clean` on
+    exactly that folder (`CARGO_TARGET_DIR` pinned, `--offline`, no
+    toolchain downloads); without cargo, or if it fails, the folder goes to
+    the Trash. **o** opens the project.
+  - **Backups**: what Omarchy leaves when it resets a config,
+    `FILE.bak.<unix time>` next to it (`omarchy refresh …`, the dock reset,
+    the `monitors.lua` upgrade), and `plugins/.<id>.bak.<UTC time>` from
+    `omarchy plugin remove`; plain `*.bak` files in `~/.config` are listed
+    too, marked as maybe not Omarchy's. Trash moves one to the Trash.
+
+### How Leftovers decides
+
+A folder is skipped when anything installed owns it: a package name, a
+path a package ships (`usr/share/NAME`, `opt/NAME`, `usr/bin/NAME`, …,
+read from the pacman database), a `.desktop` file (its name,
+`StartupWMClass` or `Exec`), an installed Flatpak, a command on `PATH` or in
+`~/.local/bin`, `~/.cargo/bin`, `~/.bun/bin`, `~/go/bin` or mise, or a known
+alias (Slack is `slack-desktop`, Code is `visual-studio-code-bin`, `code`,
+`vscodium`, …). Folders of the desktop, Omarchy and the shell (hypr, uwsm,
+quickshell, walker, gtk, fontconfig, pipewire, keyrings, …) and the ones a
+Cleanup row handles are never listed.
+
+| Confidence | When | Shown as |
+|---|---|---|
+| high | a known app that is not installed, untouched for 30 days | no badge |
+| medium | the same but touched lately, or an unknown folder untouched for 180 days | **check** badge |
+| low | an unknown folder touched lately | **unsure** badge and a stronger warning, left out of the total |
+
+Trash re-checks the owner first and refuses if the app is installed by now.
 
 ![Disk › Snapshots](docs/snapshots.png)
 
@@ -44,9 +81,9 @@ Bar widget that audits clutter and cleans it from one panel.
 |---|---|---|
 | Pacman cache | Cached packages that are no longer installed (`paccache -r -u -k0`) | Cache of every installed package, so downgrades still work |
 | AUR build cache | `~/.cache/yay`, `~/.cache/paru` | — |
-| Dev tool caches | `~/.cache/pip`, `~/.npm`, `~/.cargo/registry`, `~/go/pkg/mod` (all re-download on demand) | Installed tools, project files |
+| pip / npm / Cargo / Go / Bun / Yarn / pnpm / NuGet / Chrome DevTools MCP | One row per tool, shown when it has something. With the tool installed its own command: `pip cache purge`, `npm cache clean --force` (+ `~/.npm/_npx` to Trash), `go clean -cache -modcache`, `bun pm cache rm`, `yarn cache clean` (+ the Berry cache to Trash), `pnpm store prune`, `dotnet nuget locals all --clear`. Cargo's registry and the DevTools MCP cache go to the Trash. With the tool gone (NuGet: dotnet without an SDK) the row says so and its folders go to the Trash | Installed tools, project files, `~/.npm/_logs`, `~/.nuget/NuGet/NuGet.Config` |
 | Agent caches | Temp, log and cache dirs only: Claude `cache`, `paste-cache`, `shell-snapshots`, `session-env`, `telemetry`, `statsig`, `debug`, `plugins/cache`; Codex `.tmp`, `tmp`, `log`; omp/Copilot `logs`; opencode cache and log | Memories, goals, `projects/*/memory`, sessions, history, auth, config, settings, any `*.sqlite`. An agent that is running is skipped |
-| Mise unused | `mise prune` (versions no config uses) + `mise cache clear` | Versions any config still uses |
+| Mise unused | `mise prune` (versions no config uses, named in the row) + `mise cache clear` | Versions any config still uses |
 | Docker | `docker system prune -f`: stopped containers, dangling images, unused networks, build cache | Tagged images, volumes (no `-a`, no `--volumes`) |
 | Browser cache | Page caches of Chrome, Chromium, Brave, Vivaldi and Firefox (`cache2`). A running browser is skipped | Profiles, cookies, logins, history |
 | Coredumps | `/var/lib/systemd/coredump/*` | — |
@@ -79,6 +116,12 @@ Bar widget that audits clutter and cleans it from one panel.
   logins, package and tool stores), game installs (`~/Games`, Steam
   `steamapps`), `.git` and `node_modules` anywhere, and other filesystems; it never follows symlinks. `bigfiles-trash` only takes
   a regular file inside that set and only calls `gio trash`.
+- Dev caches, Leftovers, Build dirs and Backups stay in your home folder:
+  no pkexec, no sudo, no symlinks followed (a symlinked folder, file or
+  parent is refused), and nothing is removed with `rm`: the owning tool
+  clears its own cache, everything else goes to the Trash (`gio trash`).
+  Each backend verb checks the path again (right root, right name, still
+  orphaned) before it acts.
 - Startup refuses to edit symlinked entries and never deletes vendor
   `.desktop` files — it writes a `Hidden=true` override in
   `~/.config/autostart` instead.
@@ -93,7 +136,8 @@ Bar widget that audits clutter and cleans it from one panel.
 - Omarchy (Quickshell bar)
 - `pacman-contrib` (paccache, pacdiff) and `expac` (package sizes)
 - Optional: `docker`, `mise`; `snapper` and `jq` for Disk › Snapshots,
-  `gio` (glib2) and `xdg-open` for large files
+  `gio` (glib2) and `xdg-open` for large files, leftovers, build folders,
+  backups and the dev caches whose tool is gone; `cargo` for Build dirs
 - Package and pacnew removal, pacman cache, coredumps, journal and
   snapshots (reading and deleting) go through `pkexec`.
 
@@ -120,8 +164,9 @@ skipped with a note if not installed), the pure-JS tests for `Model.js`,
 `Nav.js` and `Rows.js` (`node tests/*.test.js`) and the backend tests.
 
 The backend tests run against stubbed `pacman`, `expac`, `pkexec`,
-`paccache`, `systemctl`, `docker`, `mise` and `journalctl` in a temporary
-`HOME`; they never touch the real system. CI (`.github/workflows/ci.yml`)
+`paccache`, `systemctl`, `docker`, `mise`, `journalctl`, `gio`, `npm`, `go`,
+`cargo` and `dotnet` in a temporary `HOME` (a `sudo` stub fails the run if
+anything calls it); they never touch the real system. CI (`.github/workflows/ci.yml`)
 runs the same `tests/run.sh` on Ubuntu for every push and pull request.
 
 Previews (`preview.png`) are rendered offscreen, never from a real session:

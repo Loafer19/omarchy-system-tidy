@@ -27,7 +27,7 @@ Item {
   property bool autostartLoading: false
   property var systemdUnits: []
   property bool systemdLoading: false
-  property var cleanupStatus: ({ pacman: 0, coredump: 0, trash: 0, docker: 0, browser: 0, aur: 0, dev: 0, agents: 0, mise: 0, journal: 0 })
+  property var cleanupStatus: Model.parseCleanupStatus("")
   property bool cleanupLoading: false
   property bool cleanupLoaded: false
   // Disk: snapper set up (an unprivileged list-configs), its snapshots once
@@ -39,6 +39,13 @@ Item {
   property var bigFiles: []
   property bool bigFilesLoading: false
   property int bigFilesMin: 0
+  // Disk › Leftovers, Build dirs and Backups (all in $HOME, Trash only).
+  property var leftovers: []
+  property bool leftoversLoading: false
+  property var buildDirs: []
+  property bool buildDirsLoading: false
+  property var backups: []
+  property bool backupsLoading: false
 
   // Last "tidy: " line of the running/finished action (see Model.lastUserLine).
   readonly property string lastOut: actionProc.lastOut
@@ -105,6 +112,9 @@ Item {
 
   function diskLoadingFor(filter) {
     if (filter === "snapshots") return root.snapshotsLoading
+    if (filter === "leftovers") return root.leftoversLoading
+    if (filter === "build") return root.buildDirsLoading
+    if (filter === "backups") return root.backupsLoading
     return root.bigFilesLoading
   }
 
@@ -113,6 +123,23 @@ Item {
   function refreshDisk(filter, minMib) {
     if (filter === "snapshots") {
       snapConfigsProc.running = true
+      return
+    }
+    if (filter === "leftovers") {
+      root.leftoversLoading = true
+      leftoversProc.command = ["bash", root.backendPath, "leftovers-list", String(minMib)]
+      leftoversProc.running = true
+      return
+    }
+    if (filter === "build") {
+      root.buildDirsLoading = true
+      buildDirsProc.command = ["bash", root.backendPath, "builddirs-list", String(minMib)]
+      buildDirsProc.running = true
+      return
+    }
+    if (filter === "backups") {
+      root.backupsLoading = true
+      backupsProc.running = true
       return
     }
     if (root.bigFilesMin !== minMib) root.bigFiles = []
@@ -133,9 +160,10 @@ Item {
     root.snapshots = root.snapshots.filter(function(s) { return !(s.config === config && s.number === number) })
   }
 
-  function openFolder(path) {
-    if (!path) return
-    openProc.command = ["bash", root.backendPath, "bigfiles-open", path]
+  // args: Rows.openArgs(item), e.g. ["leftovers-open", path].
+  function openFolder(args) {
+    if (!args) return
+    openProc.command = ["bash", root.backendPath].concat(args)
     openProc.running = true
   }
 
@@ -324,6 +352,38 @@ Item {
         root.bigFiles = Model.parseBigFiles(text)
         root.bigFilesLoading = false
       }
+    }
+  }
+
+  Process {
+    id: leftoversProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.leftovers = Model.parseLeftovers(text)
+        root.leftoversLoading = false
+      }
+    }
+  }
+
+  Process {
+    id: buildDirsProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.buildDirs = Model.parseBuildDirs(text)
+        root.buildDirsLoading = false
+      }
+    }
+  }
+
+  ListProcess {
+    id: backupsProc
+    backendPath: root.backendPath
+    verb: "backups-list"
+    onFinished: function(text) {
+      root.backups = Model.parseBackups(text)
+      root.backupsLoading = false
     }
   }
 

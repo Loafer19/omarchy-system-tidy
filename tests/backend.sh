@@ -328,6 +328,170 @@ reset_calls; B bigfiles-open "$HOME/Downloads/big.iso"
 expect "open folder: the containing folder, detached" "$(calls | grep ^setsid)" "setsid -f xdg-open $HOME/Downloads"
 reset_calls; expect "open refuses outside home" "$(rc_of B bigfiles-open /etc/passwd):$(calls)" "2:"
 
+# ---------------------------------------------------------------- 1.7.0: home only
+# Dev caches, leftovers, build folders and backups: everything in $HOME,
+# never pkexec or sudo, removals through the tool or gio trash (a stub that
+# only logs, so the files stay and later sizes do not change).
+reset_calls
+old() { find "$1" -exec touch -d "$2" {} +; }
+have_sys() { PATH=/usr/bin:/bin command -v "$1" >/dev/null 2>&1; }
+
+echo "== dev caches"
+for f in .npm/_cacache/x .npm/_npx/y .bun/install/cache/z .nuget/packages/a .local/share/NuGet/v3-cache/b \
+  .cache/chrome-devtools-mcp/c .cargo/registry/d go/pkg/mod/e .npm/_logs/kept; do
+  mk "$HOME/$f"
+done
+stub npm; stub go; stub cargo; stub dotnet '[ "$1" = --list-sdks ] && cat "$FX/sdks" 2>/dev/null; exit 0'
+st=$(B cleanup-status)
+expect "per-tool rows" "$(awk -F'\t' '$1 ~ /^dev-/ && $1 != "dev-orphans" { printf "%s=%s ", substr($1, 5), $2 }' <<<"$st")" \
+  "pip=0 npm=4 cargo=2 go=2 bun=2 yarn=0 pnpm=0 nuget=4 devtools-mcp=2 "
+expect "the old combined dev row is gone" "$(v dev)" ""
+if have_sys bun; then echo "SKIP  bun is installed system-wide, orphan check skipped"
+else expect "orphans: bun gone, dotnet without an SDK" "$(v dev-orphans)" "bun nuget"; fi
+reset_calls; out=$(B cleanup-run dev-npm)
+expect_has "npm present: npm cache clean" "$(calls)" "npm cache clean --force"
+expect_has "...and npx folders to Trash" "$(calls)" "gio trash -- $HOME/.npm/_npx"
+expect_lacks "...never the npm logs or the whole ~/.npm" "$(calls)" "gio trash -- $HOME/.npm "
+expect "npm message" "$out" "tidy: npm cleared its cache"
+if ! have_sys bun; then
+  reset_calls; out=$(B cleanup-run dev-bun)
+  expect "bun gone: its cache to Trash" "$(calls)" "gio trash -- $HOME/.bun/install/cache"
+  expect "bun message" "$out" "tidy: moved the bun leftovers to Trash"
+fi
+reset_calls; B cleanup-run dev-nuget >/dev/null
+expect_has "no SDK: NuGet folders to Trash" "$(calls)" "gio trash -- $HOME/.nuget/packages"
+expect_has "...both of them" "$(calls)" "gio trash -- $HOME/.local/share/NuGet"
+expect_lacks "...dotnet never asked to clear" "$(calls)" "dotnet nuget"
+exists "NuGet config folder untouched" "$HOME/.nuget"
+echo "8.0.100 [/usr/share/dotnet/sdk]" > "$FX/sdks"
+expect "with an SDK nuget is no orphan" "$(B cleanup-status | awk -F'\t' '$1=="dev-orphans"{print $2}' | grep -c nuget || true)" "0"
+reset_calls; B cleanup-run dev-nuget >/dev/null
+expect_has "with an SDK: dotnet nuget locals" "$(calls)" "dotnet nuget locals all --clear"
+expect_lacks "...nothing to Trash" "$(calls)" "gio"
+reset_calls; out=$(B cleanup-run dev-cargo)
+expect "cargo: registry to Trash (no cache command)" "$(calls | grep gio)" "gio trash -- $HOME/.cargo/registry"
+expect "cargo message" "$out" "tidy: moved the cargo cache to Trash"
+reset_calls; B cleanup-run dev-go >/dev/null
+expect_has "go present: go clean" "$(calls)" "go clean -cache -modcache"
+reset_calls; B cleanup-run dev-devtools-mcp >/dev/null
+expect "devtools-mcp to Trash" "$(calls)" "gio trash -- $HOME/.cache/chrome-devtools-mcp"
+mv "$HOME/.cache/chrome-devtools-mcp" "$tmp/mcp-real"; ln -s "$tmp/mcp-real" "$HOME/.cache/chrome-devtools-mcp"
+expect "symlinked cache not measured" "$(B cleanup-status | awk -F'\t' '$1=="dev-devtools-mcp"{print $2}')" "0"
+reset_calls; expect "symlinked cache never trashed" "$(rc_of B cleanup-run dev-devtools-mcp):$(calls | grep -c gio || true)" "1:0"
+reset_calls; expect "unknown dev cache refused" "$(rc_of B cleanup-run dev-everything):$(calls)" "1:"
+rm -f "$bin/npm" "$bin/go" "$bin/dotnet"
+
+echo "== mise prunable"
+stub mise 'case "$1" in
+  ls) cat "$FX/mise-prunable" 2>/dev/null ;;
+  where) echo "$HOME/.local/share/mise/installs/${2%@*}/${2#*@}" ;;
+esac'
+printf 'node  18.0.0\npython 3.10.2\n' > "$FX/mise-prunable"
+mk "$HOME/.local/share/mise/installs/node/18.0.0/bin/node"
+st=$(B cleanup-status)
+expect "mise-prunable lists what prune would drop" "$(v mise-prunable)" "node@18.0.0 python@3.10.2"
+expect "mise size counts those installs" "$(v mise)" "2"
+rm -f "$FX/mise-prunable"
+expect "nothing prunable" "$(B cleanup-status | awk -F'\t' '$1=="mise-prunable"{print $2}')" ""
+
+echo "== leftovers"
+lo=$TIDY_ROOT/var/lib/pacman/local
+mkdir -p "$lo/foobar-1" "$TIDY_ROOT/usr/share/applications" "$TIDY_ROOT/var/lib/flatpak/app/org.installed.App" "$HOME/.local/bin"
+printf '%%FILES%%\nusr/\nusr/share/foobar-app/\nusr/share/foobar-app/x\n' > "$lo/foobar-1/files"
+printf '[Desktop Entry]\nName=Code\nExec=/usr/bin/code --unity\nStartupWMClass=Code\n' > "$TIDY_ROOT/usr/share/applications/code.desktop"
+: > "$HOME/.local/bin/mytool"; chmod +x "$HOME/.local/bin/mytool"
+for f in .config/Slack/a .config/Code/a .config/FooBar-App/a .config/discord/a .config/hypr/a .config/mytool/a \
+  .config/oldthing/a .cache/mystery-tool/a .cache/yay/a .var/app/com.example.Gone/a .var/app/org.installed.App/a \
+  .local/share/Trash/files/a "linkdir-real/a"; do
+  mk "$HOME/$f"
+done
+mkdir -p "$HOME/.config/tiny"; : > "$HOME/.config/tiny/a"
+ln -s "$HOME/linkdir-real" "$HOME/.config/linked"
+old "$HOME/.config/Slack" "60 days ago"; old "$HOME/.config/oldthing" "200 days ago"
+cp "$FX/explicit" "$FX/explicit.saved"; echo vesktop >> "$FX/explicit"
+list=$(B leftovers-list 1)
+names=$(awk -F'\t' '{ n = $5; sub(".*/", "", n); printf "%s=%s ", n, $3 }' <<<"$list" | tr ' ' '\n' | sort | tr '\n' ' ')
+expect "leftovers: orphans only, with confidence" "$names" "Slack=high com.example.Gone=medium mystery-tool=low oldthing=medium "
+expect "known app named" "$(awk -F'\t' '$5 ~ /Slack$/ { print $4 }' <<<"$list")" "Slack"
+expect "unknown folder has no app" "$(awk -F'\t' '$5 ~ /mystery-tool$/ { print "[" $4 "]" }' <<<"$list")" "[]"
+expect "size in bytes, mtime of the newest file" "$(awk -F'\t' '$5 ~ /Slack$/ { print ($1 >= 2000000), ($2 < systime() - 50 * 86400) }' <<<"$list")" "1 1"
+reset_calls; out=$(B leftovers-trash "$HOME/.config/Slack")
+expect "leftover to Trash" "$(calls | grep -v '^pacman')" "gio trash -- $HOME/.config/Slack"
+expect "trash reports" "$out" "tidy: moved .config/Slack to Trash"
+reset_calls; rc=0; err=$(B leftovers-trash "$HOME/.config/Code" 2>&1) || rc=$?
+expect "installed app refused (rc 2, no gio)" "$rc:$(calls | grep -c gio || true)" "2:0"
+expect_has "...and says why" "$err" "belongs to an installed app"
+for bad in "$HOME/.config/hypr" "$HOME/.cache/yay" "$HOME/.config/linked" "$HOME/.config/Slack/a" "$HOME/.config" \
+  "$tmp/calls.log" "$HOME/.config/../.config/Slack" "$HOME/nope" "$HOME/.config/discord" "relative/.config/Slack"; do
+  reset_calls; expect "leftovers-trash refuses ${bad#"$tmp"/} (rc 2, no gio)" "$(rc_of B leftovers-trash "$bad"):$(calls | grep -c gio || true)" "2:0"
+done
+reset_calls; B leftovers-open "$HOME/.config/Slack"
+expect "open: the folder itself" "$(calls | grep ^setsid)" "setsid -f xdg-open $HOME/.config/Slack"
+reset_calls; expect "open refuses a symlink" "$(rc_of B leftovers-open "$HOME/.config/linked"):$(calls)" "2:"
+cp "$FX/explicit.saved" "$FX/explicit"
+
+echo "== build dirs"
+for f in Work/oldproj/target/debug/big Work/fresh/target/debug/big Work/notrust/target/big Other/proj/target/debug/big; do mk "$HOME/$f"; done
+for p in Work/oldproj Work/fresh Other/proj; do : > "$HOME/$p/Cargo.toml"; done
+old "$HOME/Work/oldproj/target" "30 days ago"; old "$HOME/Work/notrust/target" "30 days ago"; old "$HOME/Other/proj/target" "30 days ago"
+list=$(B builddirs-list 1)
+expect "build: old target next to Cargo.toml, default roots only" "$(cut -f3 <<<"$list" | sed "s#$HOME/##")" "Work/oldproj/target"
+expect "size threshold" "$(B builddirs-list 50)" ""
+mkdir -p "$HOME/.config/yoyo.system-tidy"; printf '# my roots\n~/Other/\n%s/Games\n' "$tmp" > "$HOME/.config/yoyo.system-tidy/roots"
+expect "roots file replaces the defaults, outside-home roots ignored" "$(B builddirs-list 1 | cut -f3 | sed "s#$HOME/##")" "Other/proj/target"
+rm "$HOME/.config/yoyo.system-tidy/roots"
+stub cargo 'printf "cargo-env %s\n" "$CARGO_TARGET_DIR" >> "$CALLS"; [ -f "$FX/cargo-fail" ] && exit 1; rm -r -- "$CARGO_TARGET_DIR"'
+reset_calls; out=$(B builddirs-clean "$HOME/Work/oldproj/target")
+expect_has "cargo clean, offline, on its manifest" "$(calls)" "cargo clean --offline --manifest-path $HOME/Work/oldproj/Cargo.toml"
+expect_has "...pinned to exactly that folder" "$(calls)" "cargo-env $HOME/Work/oldproj/target"
+expect "cargo clean reports" "$out" "tidy: cargo clean in oldproj"
+expect_lacks "...nothing to Trash" "$(calls)" "gio"
+mk "$HOME/Work/oldproj/target/debug/big"; touch "$FX/cargo-fail"
+reset_calls; out=$(B builddirs-clean "$HOME/Work/oldproj/target")
+expect_has "cargo failed: target to Trash" "$(calls)" "gio trash -- $HOME/Work/oldproj/target"
+expect "trash reports" "$out" "tidy: moved oldproj/target to Trash"
+rm -f "$FX/cargo-fail"
+ln -s "$HOME/Work/oldproj/target" "$HOME/Work/linked-target"
+mkdir -p "$HOME/Work/linkproj"; : > "$HOME/Work/linkproj/Cargo.toml"; ln -s "$HOME/Work/oldproj/target" "$HOME/Work/linkproj/target"
+for bad in "$HOME/Other/proj/target" "$HOME/Work/notrust/target" "$HOME/Work/oldproj" "$HOME/Work/linkproj/target" \
+  "$HOME/Work/oldproj/target/debug" "$tmp/target" "$HOME/Work/../Work/oldproj/target"; do
+  reset_calls; expect "builddirs-clean refuses ${bad#"$tmp"/} (rc 2, no cargo, no gio)" "$(rc_of B builddirs-clean "$bad"):$(calls)" "2:"
+done
+reset_calls; B builddirs-open "$HOME/Work/oldproj/target"
+expect "open: the project folder" "$(calls | grep ^setsid)" "setsid -f xdg-open $HOME/Work/oldproj"
+
+echo "== backups"
+c=$HOME/.config
+mkdir -p "$c/omarchy/plugins/.yoyo.gone.bak.20261101120000" "$c/omarchy/plugins/yoyo.system-tidy" "$c/app"
+for f in hypr/hyprland.lua.bak.1753814289 hypr/hyprland.lua omarchy/shell.json.bak.1764000000 app/old.bak \
+  omarchy/plugins/yoyo.system-tidy/x.bak.1753814289 omarchy/plugins/.yoyo.gone.bak.20261101120000/manifest.json; do
+  printf 'x' > "$c/$f"
+done
+ln -s "$c/hypr/hyprland.lua" "$c/link.bak.1753814289"
+touch -d "2026-10-01 12:00:00" "$c/app/old.bak"
+list=$(B backups-list)
+expect "backups: newest first, kinds" "$(awk -F'\t' '{ p = $4; sub("^.*/\\.config/", "", p); printf "%s=%s ", p, $3 }' <<<"$list")" \
+  "omarchy/plugins/.yoyo.gone.bak.20261101120000=plugin app/old.bak=bak omarchy/shell.json.bak.1764000000=omarchy hypr/hyprland.lua.bak.1753814289=omarchy "
+expect "time from the stamp" "$(awk -F'\t' '$4 ~ /hyprland.lua.bak/ { print $2 }' <<<"$list")" "1753814289"
+expect "plugin time from its UTC stamp" "$(awk -F'\t' '$3 == "plugin" { print $2 }' <<<"$list")" "$(date -u -d '2026-11-01 12:00:00' +%s)"
+reset_calls; out=$(B backups-trash "$c/hypr/hyprland.lua.bak.1753814289")
+expect "backup to Trash" "$(calls)" "gio trash -- $c/hypr/hyprland.lua.bak.1753814289"
+expect "trash reports" "$out" "tidy: moved hyprland.lua.bak.1753814289 to Trash"
+reset_calls; B backups-trash "$c/omarchy/plugins/.yoyo.gone.bak.20261101120000" >/dev/null
+expect "plugin backup folder to Trash" "$(calls)" "gio trash -- $c/omarchy/plugins/.yoyo.gone.bak.20261101120000"
+for bad in "$c/hypr/hyprland.lua" "$c/omarchy/plugins/yoyo.system-tidy/x.bak.1753814289" "$c/link.bak.1753814289" \
+  "$c/omarchy/plugins/yoyo.system-tidy" "$HOME/x.bak.1753814289" "$tmp/y.bak.1753814289" "$c/hypr/../hypr/hyprland.lua.bak.1753814289"; do
+  : > "$HOME/x.bak.1753814289"; : > "$tmp/y.bak.1753814289"
+  reset_calls; expect "backups-trash refuses ${bad#"$tmp"/} (rc 2, no gio)" "$(rc_of B backups-trash "$bad"):$(calls)" "2:"
+done
+reset_calls; B backups-open "$c/omarchy/shell.json.bak.1764000000"
+expect "open: the containing folder" "$(calls | grep ^setsid)" "setsid -f xdg-open $c/omarchy"
+
+reset_calls
+for verb in leftovers-list builddirs-list backups-list; do B "$verb" 1 >/dev/null 2>&1 || true; done
+expect "new lists never ask for a password" "$(calls | grep -c -e pkexec -e '^sudo' || true)" "0"
+reset_calls; expect "bad size refused" "$(rc_of B leftovers-list 0)$(rc_of B leftovers-list x)$(rc_of B builddirs-list 0)" "222"
+
 # ---------------------------------------------------------------- error paths
 echo "== error paths"
 reset_calls; rc=0; err=$(B bogus-command 2>&1) || rc=$?
@@ -335,7 +499,8 @@ expect "unknown command: rc 1, nothing run" "$rc:$(calls)" "1:"
 expect "unknown command named" "$err" "unknown command: bogus-command"
 reset_calls; expect "no command: rc 1" "$(rc_of B):$(calls)" "1:"
 for verb in packages-remove packages-pacnew-remove agents-remove webapps-remove tui-remove \
-  autostart-disable autostart-enable systemd-disable systemd-enable snapshots-remove bigfiles-trash bigfiles-open; do
+  autostart-disable autostart-enable systemd-disable systemd-enable snapshots-remove bigfiles-trash bigfiles-open \
+  leftovers-trash leftovers-open builddirs-clean builddirs-open backups-trash backups-open; do
   reset_calls; expect "$verb without a target is a no-op" "$(rc_of B "$verb"):$(calls)" "0:"
 done
 reset_calls; expect "cleanup-run without a target fails, nothing run" "$(rc_of B cleanup-run | sed 's/[1-9][0-9]*/fail/'):$(calls)" "fail:"

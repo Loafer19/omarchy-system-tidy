@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.7.0
+
+Leftovers of removed apps and stale dev caches, all inside `$HOME`, with no new password prompts:
+
+- **Disk › Leftovers**: folders in `~/.config`, `~/.cache`, `~/.local/share` and `~/.var/app` whose app is gone (`leftovers-list`), with size, last change and a confidence: high (a known app, not installed, untouched for 30 days), medium (touched lately, or an unknown folder untouched for 180 days, **check** badge), low (unknown and touched lately, **unsure** badge, not in the total). Owners come from pacman (package names and the paths packages ship), `.desktop` files, Flatpaks, commands on `PATH` and in the per-user tool folders, and an alias table (Slack, VS Code, Discord, Chrome, Spotify, …). Desktop, Omarchy and shell folders are never listed. Trash is one folder at a time, after the usual two-step confirm (`leftovers-trash` checks the owner again); **o** opens the folder.
+- **Disk › Build dirs**: Rust `target/` next to a `Cargo.toml`, untouched for 14 days, over 50 MiB, in `~/Work`, `~/projects`, `~/code` and the like, or the folders in `~/.config/yoyo.system-tidy/roots` (`builddirs-list`). Clean runs `cargo clean --offline` with `CARGO_TARGET_DIR` pinned to that folder; without cargo, or if it fails, the folder goes to the Trash.
+- **Disk › Backups**: Omarchy's `FILE.bak.<unix time>` (config resets, the dock reset, the `monitors.lua` upgrade) and `plugins/.<id>.bak.<UTC time>` (plugin removal), plus plain `*.bak` in `~/.config` marked as maybe not Omarchy's (`backups-list`). Trash moves one to the Trash.
+- **Cleanup**: the single "Dev tool caches" row is now one row per tool (pip, npm, Cargo, Go, Bun, Yarn, pnpm, NuGet, Chrome DevTools MCP), shown only when it has something. With the tool installed its own command clears the cache (`npm cache clean`, `bun pm cache rm`, `yarn cache clean`, `go clean -modcache`, `pnpm store prune`, `dotnet nuget locals all --clear`, `pip cache purge`); with the tool gone (NuGet: dotnet without an SDK) the row says so and the folders go to the Trash. Nothing in these rows is removed with `rm` any more.
+- **Mise unused** names the versions `mise prune` would drop.
+- The footer totals what Leftovers (high and medium), Build dirs and Backups would free.
+- Tests: backend fixtures for every new verb (lists, refusals of symlinks, paths outside `$HOME` or the roots, installed apps, never pkexec or sudo), parsers, rows, texts and keys; the preview backend has made-up data for the new lists.
+
 ## v1.6.0
 
 New **Disk** tab:

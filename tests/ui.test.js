@@ -56,13 +56,34 @@ eq("tabs in order", tabs.map(t => t.key), ["packages", "cleanup", "startup", "la
 eq("chipsForTab", ["packages", "cleanup", "startup", "launchers", "nope"].map(t => R.chipsForTab(t).map(c => c.key)),
   [["extra", "orphans", "pacnew", "agents"], [], ["autostart", "services"], ["webapps", "tuis"], []])
 eq("default filter is each tab's first chip", ["packages", "startup", "launchers"].map(t => R.DEFAULT_FILTERS[t] === R.chipsForTab(t)[0].key), [true, true, true])
-eq("cleanup rows: fixed order", R.CLEANUP_ROWS.map(r => r.key), ["pacman", "aur", "dev", "agents", "mise", "docker", "browser", "coredump", "journal", "trash"])
+eq("cleanup rows: fixed order", R.CLEANUP_ROWS.map(r => r.key), ["pacman", "aur", "dev-pip", "dev-npm", "dev-cargo", "dev-go", "dev-bun", "dev-yarn", "dev-pnpm", "dev-nuget", "dev-devtools-mcp", "agents", "mise", "docker", "browser", "coredump", "journal", "trash"])
+eq("cleanup rows: one dev row per Model.DEV_CACHE_KEYS entry", R.CLEANUP_ROWS.filter(r => r.dev).map(r => r.dev), Model.DEV_CACHE_KEYS)
 eq("cleanup rows: total covers every row", R.CLEANUP_KEYS.slice().sort(), R.CLEANUP_ROWS.map(r => r.key).sort())
 eq("cleanup rows: irreversible ones", R.CLEANUP_ROWS.filter(r => r.irreversible).map(r => r.key), ["agents", "trash"])
 
 // The backend must accept every cleanup target the UI can send.
 const backend = require("fs").readFileSync(require("path").join(__dirname, "..", "scripts/backend.sh"), "utf8")
-eq("backend knows every cleanup target", R.CLEANUP_ROWS.filter(r => !new RegExp("^\\s*" + r.key + "\\)", "m").test(backend)).map(r => r.key), [])
+const caseLabels = backend.match(/^\s*[a-z][a-z|-]*\)/gm).map(l => l.trim().slice(0, -1).split("|")).reduce((a, b) => a.concat(b), [])
+eq("backend knows every cleanup target", R.CLEANUP_ROWS.filter(r => caseLabels.indexOf(r.key) < 0).map(r => r.key), [])
+eq("backend knows every disk verb", ["leftovers", "builddirs", "backups"].map(v => [v + "-list", v + (v === "builddirs" ? "-clean" : "-trash"), v + "-open"])
+  .reduce((a, b) => a.concat(b), []).filter(v => caseLabels.indexOf(v) < 0), [])
+
+// --- Rows: dev caches and mise -------------------------------------------------
+const devStatus = Model.parseCleanupStatus("dev-npm\t281\ndev-bun\t2399\ndev-nuget\t4000\ndev-orphans\tbun nuget\nmise\t410\nmise-prunable\tnode@18.0.0 python@3.10.2 go@1.21.0 rust@1.70.0\n")
+eq("cleanupRows: empty dev caches hidden, others always", R.cleanupRows(true, devStatus).map(r => r.key),
+  ["pacman", "aur", "dev-npm", "dev-bun", "dev-nuget", "agents", "mise", "docker", "browser", "coredump", "journal", "trash"])
+eq("cleanupRows: no dev rows before measuring", R.cleanupRows(false, devStatus).filter(r => r.dev).length, 0)
+eq("cleanupTotalMb counts dev rows", R.cleanupTotalMb(devStatus), 281 + 2399 + 4000 + 410)
+const drow = k => R.CLEANUP_ROWS.filter(r => r.key === k)[0]
+eq("dev subtitle with the tool", R.cleanupSubtitle(drow("dev-npm"), true, devStatus), "281.0 MiB · ~/.npm cache and npx, re-downloads on demand")
+eq("dev subtitle, tool gone", R.cleanupSubtitle(drow("dev-bun"), true, devStatus), "2.34 GiB · bun is not installed, leftovers · goes to Trash")
+eq("dev subtitle, dotnet without SDK", R.cleanupSubtitle(drow("dev-nuget"), true, devStatus), "3.91 GiB · no dotnet SDK, leftovers · goes to Trash")
+eq("dev armed text: tool vs leftovers", [R.cleanupArmedText(drow("dev-npm"), devStatus), R.cleanupArmedText(drow("dev-bun"), devStatus)],
+  ["Runs npm cache clean, npx folders go to Trash — again to confirm", "Moves the Bun cache leftovers to Trash — again to confirm"])
+eq("mise subtitle names what prune drops", R.cleanupSubtitle(drow("mise"), true, devStatus), "410.0 MiB · node@18.0.0, python@3.10.2, go@1.21.0 +1 more · mise prune + download cache")
+eq("rowAction dev cache", R.rowAction({ tab: "cleanup", cleanupLoaded: true, cleanupStatus: devStatus }, drow("dev-bun")), { args: ["cleanup-run", "dev-bun"], message: "Cleaning Bun cache…" })
+eq("cleanup texts end without a period", R.CLEANUP_ROWS.map(r => [r.label, r.note, r.warn]).reduce((a, b) => a.concat(b), [])
+  .concat([R.cleanupSubtitle(drow("dev-bun"), true, devStatus), R.cleanupSubtitle(drow("dev-nuget"), true, devStatus)]).filter(t => /\.$/.test(t)), [])
 
 // --- Rows: cleanup sizes -------------------------------------------------------
 const status = Model.parseCleanupStatus("pacman\t289\npacman-total\t5498\njournal\t71.4\njournal-total\t171.4\nagents\t6\nagents-running\tcodex claude\n")
@@ -149,8 +170,8 @@ eq("rowAction cleanup with nothing to free", R.rowAction(c("cleanup"), { key: "t
 const d = { tab: "disk" }
 const snap = { config: "root", number: 12, keep: "", date: "2026-11-01 10:00:00", bytes: 3 * 1048576, description: "before update" }
 const file = { path: "/home/u/Videos/b.mkv", name: "b.mkv", dir: "/home/u/Videos", bytes: 2 * 1073741824, mtime: 0 }
-eq("disk chips", R.chipsForTab("disk").map(x => x.key), ["snapshots", "files", "huge"])
-eq("bigFileMin", [R.bigFileMin("files"), R.bigFileMin("huge"), R.bigFileMin("x")], [100, 1024, 100])
+eq("disk chips", R.chipsForTab("disk").map(x => x.key), ["snapshots", "files", "huge", "leftovers", "build", "backups"])
+eq("bigFileMin", [R.bigFileMin("files"), R.bigFileMin("huge"), R.bigFileMin("leftovers"), R.bigFileMin("build"), R.bigFileMin("x")], [100, 1024, 1, 50, 100])
 eq("diskItems: no snapper, nothing", R.diskItems("snapshots", { snapperReady: false }), [])
 eq("diskItems: snapper, not read yet: the read row", R.diskItems("snapshots", { snapperReady: true, snapshotsLoaded: false }).map(x => x.kind), ["load"])
 eq("diskItems: read", R.diskItems("snapshots", { snapperReady: true, snapshotsLoaded: true, snapshots: [snap] }), [snap])
@@ -172,6 +193,47 @@ eq("keyHints: o on a file list", R.keyHints(false, true, true).map(h => h[0]), [
 eq("disk empty texts", [R.emptyText("disk", "snapshots").title, R.emptyText("disk", "huge").title], ["No snapper snapshots", "No files over 1 GiB"])
 const uiTexts = R.chipsForTab("disk").map(x => x.label).concat([R.snapshotSubtitle(R.SNAPSHOTS_LOAD_ROW), R.emptyText("disk", "snapshots").subtitle, R.emptyText("disk", "files").subtitle, R.fileArmedText(), R.snapshotArmedText(snap)])
 eq("disk texts end without a period", uiTexts.filter(s => /\.$/.test(s)), [])
+
+// --- Rows: leftovers, build dirs, backups ----------------------------------------
+const lefts = Model.parseLeftovers("1181116006\t1758000000\thigh\tSlack\t/home/u/.config/Slack\n3000000\t1764000000\tlow\t\t/home/u/.cache/mystery\n9000000\t1760000000\tmedium\t\t/home/u/.config/old\n")
+const [slack, mystery] = [lefts[0], lefts[2]]
+const build = Model.parseBuildDirs("21474836480\t1762000000\t/home/u/Work/vivi/target\n")[0]
+const bak = Model.parseBackups("1024\t1753814289\tomarchy\t/home/u/.config/hypr/hyprland.lua.bak.1753814289\n")[0]
+eq("diskItems: new lists", [R.diskItems("leftovers", { leftovers: lefts }).length, R.diskItems("build", { buildDirs: [build] }), R.diskItems("backups", { backups: [bak] }), R.diskItems("leftovers", {})],
+  [3, [build], [bak], []])
+eq("path filters show the o hint", ["files", "huge", "leftovers", "build", "backups", "snapshots"].map(R.isFileFilter), [true, true, true, true, true, false])
+eq("disk rowKey per kind", [R.rowKey("disk", "", slack), R.rowKey("disk", "", build), R.rowKey("disk", "", bak)],
+  ["disk:leftover:/home/u/.config/Slack", "disk:build:/home/u/Work/vivi/target", "disk:backup:/home/u/.config/hypr/hyprland.lua.bak.1753814289"])
+eq("rowAction per kind: Trash or cargo clean, never rm", [R.rowAction(d, slack), R.rowAction(d, build), R.rowAction(d, bak)], [
+  { args: ["leftovers-trash", "/home/u/.config/Slack"], message: "Moving Slack to Trash…" },
+  { args: ["builddirs-clean", "/home/u/Work/vivi/target"], message: "Cleaning vivi/target…" },
+  { args: ["backups-trash", "/home/u/.config/hypr/hyprland.lua.bak.1753814289"], message: "Moving hyprland.lua.bak.1753814289 to Trash…" }])
+eq("every path row has an action and a confirm", [slack, mystery, build, bak].map(i => [R.rowActionAvailable(d, i), R.runsWithoutConfirm(d, i)]), [[true, false], [true, false], [true, false], [true, false]])
+eq("openArgs per kind", [R.openArgs(slack), R.openArgs(build), R.openArgs(bak), R.openArgs(file), R.openArgs(snap)],
+  [["leftovers-open", "/home/u/.config/Slack"], ["builddirs-open", "/home/u/Work/vivi/target"], ["backups-open", "/home/u/.config/hypr/hyprland.lua.bak.1753814289"], ["bigfiles-open", "/home/u/Videos/b.mkv"], null])
+eq("openTarget: leftover itself, project, containing folder", [R.openTarget(slack), R.openTarget(build), R.openTarget(bak)], ["/home/u/.config/Slack", "/home/u/Work/vivi", "/home/u/.config/hypr"])
+eq("path titles", [R.pathTitle(slack), R.pathTitle(build), R.pathTitle(bak)], ["Slack", "vivi/target", "hyprland.lua.bak.1753814289"])
+eq("leftover subtitle", R.pathSubtitle(slack).replace(/changed \S+/, "changed D"), "1.10 GiB · changed D · ~/.config · Slack is not installed")
+eq("unknown leftover subtitle", R.pathSubtitle(mystery).replace(/changed \S+/, "changed D"), "2.9 MiB · changed D · ~/.cache · no app found")
+eq("build subtitle", R.pathSubtitle(build).replace(/built \S+/, "built D"), "20.00 GiB · built D · ~/Work/vivi")
+eq("backup subtitles", [R.pathSubtitle(bak), R.pathSubtitle(Object.assign({}, bak, { backupKind: "plugin" })), R.pathSubtitle(Object.assign({}, bak, { backupKind: "bak" }))].map(t => t.replace(/saved \S+/, "saved D")),
+  ["1.0 KiB · saved D · ~/.config/hypr · Omarchy backup", "1.0 KiB · saved D · ~/.config/hypr · removed plugin", "1.0 KiB · saved D · ~/.config/hypr · plain .bak, maybe not Omarchy's"])
+eq("file subtitle unchanged for large files", R.pathSubtitle(file), R.fileSubtitle(file))
+eq("badges: only guesses", [R.pathBadge(slack), R.pathBadge(lefts[1]), R.pathBadge(mystery), R.pathBadge(build), R.pathBadge(file)], ["", "check", "unsure", "", ""])
+eq("action labels", [R.pathActionLabel(slack), R.pathActionLabel(build), R.pathActionLabel(bak), R.pathActionLabel(file)], ["Trash", "Clean", "Trash", "Trash"])
+eq("armed texts", [R.pathArmedText(slack), R.pathArmedText(mystery), R.pathArmedText(build), R.pathArmedText(bak), R.pathArmedText(file)], [
+  "Moves ~/.config/Slack to Trash, restore it from there — again to confirm",
+  "No app found and used lately, check it first · moves it to Trash — again to confirm",
+  "cargo clean in vivi (or moves target to Trash) — again to confirm",
+  "Moves the backup to Trash, restore it from there — again to confirm",
+  R.fileArmedText()])
+eq("diskTotalMb: leftovers without low, all build and backups, none for files", [
+  R.diskTotalMb("leftovers", lefts), R.diskTotalMb("build", [build]), R.diskTotalMb("files", [file]), R.diskTotalMb("snapshots", [snap])],
+  [(1181116006 + 9000000) / 1048576, 20480, 0, 0])
+eq("new disk empty texts", ["leftovers", "build", "backups"].map(f => R.emptyText("disk", f).title), ["No leftovers of removed apps", "No old Rust build folders", "No Omarchy backups"])
+const newTexts = R.chipsForTab("disk").map(x => x.label).concat(["leftovers", "build", "backups"].map(f => R.emptyText("disk", f).subtitle),
+  [slack, mystery, build, bak].map(R.pathSubtitle), [slack, mystery, build, bak].map(R.pathArmedText))
+eq("new disk texts end without a period", newTexts.filter(t => /\.$/.test(t)), [])
 
 eq("rowAction unknown tab", R.rowAction(c("nope"), { name: "x" }), null)
 

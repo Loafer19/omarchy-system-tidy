@@ -10,7 +10,7 @@ TidyTab {
   property bool loaded: false
   property var status: ({})
 
-  model: Rows.CLEANUP_ROWS
+  model: Rows.cleanupRows(tab.loaded, tab.status)
 
   delegate: TidyRow {
     controller: tab.controller
@@ -23,7 +23,7 @@ TidyTab {
     badgeVariant: "warn"
     actionEnabled: !tab.busy && tab.loaded && Rows.cleanupMb(tab.status, modelData.key) > 0
     confirmKey: Rows.rowKey("cleanup", tab.filter, modelData)
-    armedText: Rows.cleanupArmedText(modelData)
+    armedText: Rows.cleanupArmedText(modelData, tab.status)
     onHoveredRow: function(index) { tab.rowHovered(index) }
     onActionRequested: function(index, item) { tab.rowActivated(index, item) }
   }

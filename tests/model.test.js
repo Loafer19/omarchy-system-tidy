@@ -50,6 +50,12 @@ eq("parseCleanupStatus ignores unknown keys", cs.bogus, undefined)
 eq("parseCleanupStatus empty", M.parseCleanupStatus("").agentsRunning, "")
 eq("parseAgents largest first", M.parseAgents("claude\tClaude Code\t10\tx\ncodex\tCodex\t50\ty\n").map(r => r.id), ["codex", "claude"])
 
+eq("parseCleanupStatus: dev rows, orphans, mise list", (() => {
+  const x = M.parseCleanupStatus("dev-npm\t281\ndev-nuget\t4000\ndev-orphans\tbun nuget\nmise-prunable\tnode@18.0.0 python@3.10.2\ndev\t99\n")
+  return [x["dev-npm"], x["dev-nuget"], x["dev-bun"], x.devOrphans, x.misePrunable, x.dev]
+})(), [281, 4000, 0, "bun nuget", "node@18.0.0 python@3.10.2", undefined])
+eq("parseCleanupStatus: every dev key starts at 0", M.DEV_CACHE_KEYS.map(k => M.parseCleanupStatus("")["dev-" + k]), M.DEV_CACHE_KEYS.map(() => 0))
+
 // --- formatting ------------------------------------------------------------
 eq("formatMib", [M.formatMib(0), M.formatMib("289"), M.formatMib(1951), M.formatMib("x")], ["0.0 MiB", "289.0 MiB", "1.91 GiB", "0 MiB"])
 eq("lastUserLine: last tagged line, tag stripped", M.lastUserLine("noise\ntidy: one\nmore\ntidy: two\n"), "two")
@@ -64,5 +70,18 @@ const files = M.parseBigFiles("100\t1700000000\t/home/u/a.iso\n300\t1700000000\t
 eq("parseBigFiles: biggest first, name and folder", files.map(f => [f.name, f.dir]), [["b.mkv", "/home/u/Videos"], ["a.iso", "/home/u"]])
 eq("formatDay", [M.formatDay(0), /^\d{4}-\d\d-\d\d$/.test(M.formatDay(1700000000))], ["unknown", true])
 eq("homePath", [M.homePath("/home/yoyo/Downloads"), M.homePath("/srv/x")], ["~/Downloads", "/srv/x"])
+
+// --- leftovers, build dirs, backups ------------------------------------------
+const lo = M.parseLeftovers("10\t1700000000\tlow\t\t/home/u/.cache/x\n900\t1700000000\thigh\tSlack\t/home/u/.config/Slack\n50\t0\tweird\t\t/home/u/.config/y\nbad\n")
+eq("parseLeftovers: biggest first, fields", lo.map(r => [r.kind, r.name, r.dir, r.confidence, r.app]),
+  [["leftover", "Slack", "/home/u/.config", "high", "Slack"], ["leftover", "y", "/home/u/.config", "low", ""], ["leftover", "x", "/home/u/.cache", "low", ""]])
+eq("parseLeftovers numbers", [lo[0].bytes, lo[0].mtime], [900, 1700000000])
+const bd = M.parseBuildDirs("100\t1\t/home/u/Work/a/target\n300\t2\t/home/u/Work/b/target\nnope\n")
+eq("parseBuildDirs: biggest first, project/target, project folder", bd.map(r => [r.kind, r.name, r.dir, r.project]),
+  [["build", "b/target", "/home/u/Work/b", "b"], ["build", "a/target", "/home/u/Work/a", "a"]])
+const bk = M.parseBackups("5\t100\tbak\t/home/u/.config/a.bak\n7\t300\tplugin\t/home/u/.config/omarchy/plugins/.x.bak.20261101120000\n9\t200\tomarchy\t/home/u/.config/hypr/h.lua.bak.200\n1\t1\t???\t/home/u/.config/z.bak\n")
+eq("parseBackups: newest first, kinds", bk.map(r => [r.kind, r.backupKind, r.name]),
+  [["backup", "plugin", ".x.bak.20261101120000"], ["backup", "omarchy", "h.lua.bak.200"], ["backup", "bak", "a.bak"], ["backup", "bak", "z.bak"]])
+eq("new parsers: empty", [M.parseLeftovers("").length, M.parseBuildDirs(null).length, M.parseBackups("").length], [0, 0, 0])
 
 done()

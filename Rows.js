@@ -31,14 +31,17 @@ var CHIPS = {
   disk: [
     { key: "snapshots", label: "Snapshots" },
     { key: "files", label: "Over 100 MiB" },
-    { key: "huge", label: "Over 1 GiB" }
+    { key: "huge", label: "Over 1 GiB" },
+    { key: "leftovers", label: "Leftovers" },
+    { key: "build", label: "Build dirs" },
+    { key: "backups", label: "Backups" }
   ]
 }
 
 var DEFAULT_FILTERS = { packages: "extra", startup: "autostart", launchers: "webapps", disk: "snapshots" }
 
-// Size floor (MiB) of each large-file chip.
-var BIGFILE_MIN = { files: 100, huge: 1024 }
+// Size floor (MiB) of each large-file chip, the leftovers and build lists.
+var BIGFILE_MIN = { files: 100, huge: 1024, leftovers: 1, build: 50 }
 function bigFileMin(filter) { return BIGFILE_MIN[filter] || 100 }
 
 function chipsForTab(tab) { return CHIPS[tab] || [] }
@@ -48,7 +51,15 @@ function chipsForTab(tab) { return CHIPS[tab] || [] }
 var CLEANUP_ROWS = [
   { key: "pacman", label: "Pacman cache", action: "clean", note: "Packages no longer installed", warn: "Deletes cached packages of uninstalled software (needs password)" },
   { key: "aur", label: "AUR build cache", action: "clean", note: "yay/paru build artifacts, safe to delete", warn: "Deletes ~/.cache/yay and ~/.cache/paru" },
-  { key: "dev", label: "Dev tool caches", action: "clean", note: "pip, npm, cargo, go — all rebuild on demand", warn: "Deletes pip/npm/cargo/go download caches" },
+  { key: "dev-pip", dev: "pip", label: "pip cache", action: "clean", note: "~/.cache/pip, re-downloads on demand", warn: "Runs pip cache purge" },
+  { key: "dev-npm", dev: "npm", label: "npm cache", action: "clean", note: "~/.npm cache and npx, re-downloads on demand", warn: "Runs npm cache clean, npx folders go to Trash" },
+  { key: "dev-cargo", dev: "cargo", label: "Cargo registry", action: "clean", note: "~/.cargo/registry, re-downloads on demand", warn: "Moves ~/.cargo/registry to Trash" },
+  { key: "dev-go", dev: "go", label: "Go caches", action: "clean", note: "Module and build cache, rebuilt on demand", warn: "Runs go clean -cache -modcache" },
+  { key: "dev-bun", dev: "bun", label: "Bun cache", action: "clean", note: "~/.bun/install/cache, re-downloads on demand", warn: "Runs bun pm cache rm" },
+  { key: "dev-yarn", dev: "yarn", label: "Yarn cache", action: "clean", note: "Yarn 1 and Berry caches, re-download on demand", warn: "Runs yarn cache clean, the Berry cache goes to Trash" },
+  { key: "dev-pnpm", dev: "pnpm", label: "pnpm store", action: "clean", note: "Packages no project links to", warn: "Runs pnpm store prune" },
+  { key: "dev-nuget", dev: "nuget", label: "NuGet caches", action: "clean", note: "~/.nuget/packages and ~/.local/share/NuGet", warn: "Runs dotnet nuget locals all --clear" },
+  { key: "dev-devtools-mcp", dev: "devtools-mcp", label: "Chrome DevTools MCP", action: "clean", note: "Its downloaded Chrome and cache", warn: "Moves ~/.cache/chrome-devtools-mcp to Trash" },
   { key: "agents", label: "Agent caches", action: "clean", note: "Temp, logs & caches — keeps sessions, memories, login", warn: "Permanently deletes agent temp/log/cache dirs", irreversible: true },
   { key: "mise", label: "Mise unused", action: "clean", note: "mise prune + download cache", warn: "Removes tool versions no mise config uses (reinstall to get back)" },
   { key: "docker", label: "Docker (prune)", action: "clean", note: "Stopped containers, dangling images, build cache", warn: "Runs docker system prune (volumes and tagged images are kept)" },
@@ -62,7 +73,21 @@ function cleanupMb(status, key) { return parseFloat(status ? status[key] : 0) ||
 
 // Summed in this order (not row order) so the total is bit-for-bit what it
 // always was.
-var CLEANUP_KEYS = ["pacman", "coredump", "trash", "docker", "browser", "aur", "dev", "agents", "mise", "journal"]
+var CLEANUP_KEYS = ["pacman", "coredump", "trash", "docker", "browser", "aur", "dev-pip", "dev-npm", "dev-cargo", "dev-go", "dev-bun", "dev-yarn", "dev-pnpm", "dev-nuget", "dev-devtools-mcp", "agents", "mise", "journal"]
+
+// The rows the Cleanup tab shows: every row, except a dev tool cache that
+// is empty (or not measured yet), so tools you don't use stay out of sight.
+function cleanupRows(loaded, status) {
+  return CLEANUP_ROWS.filter(function(r) { return !r.dev || (loaded && cleanupMb(status, r.key) > 0) })
+}
+
+// A dev cache whose tool is gone (cleanup-status dev-orphans).
+function devCacheOrphan(status, row) {
+  var orphans = status ? String(status.devOrphans || "") : ""
+  var tool = row ? row.dev : ""
+  if (!tool || orphans === "") return false
+  return orphans.split(" ").indexOf(tool) >= 0
+}
 
 function cleanupTotalMb(status) {
   var t = 0
@@ -76,6 +101,10 @@ function cleanupLabel(key) {
   }
   return key
 }
+
+// Disk lists of paths (o opens a folder), and their backend verbs.
+var PATH_FILTERS = ["files", "huge", "leftovers", "build", "backups"]
+var PATH_VERBS = { file: "bigfiles", leftover: "leftovers", build: "builddirs", backup: "backups" }
 
 // folder: the list has files whose folder o opens.
 function keyHints(armed, hasFilters, folder) {
@@ -97,7 +126,7 @@ function rowKey(tab, packagesFilter, item) {
   if (tab === "cleanup") return "cleanup:" + item.key
   if (tab === "disk") {
     if (item.kind === "load") return "disk:load"
-    if (item.path) return "disk:file:" + item.path
+    if (item.path) return "disk:" + (item.kind && PATH_VERBS[item.kind] ? item.kind : "file") + ":" + item.path
     return "disk:snapshot:" + item.config + ":" + item.number
   }
   return tab + ":" + (item.kind || "") + ":" + item.name
@@ -125,16 +154,45 @@ function launchersItems(filter, tuis, webapps) {
 // that reads them. Without snapper: nothing.
 var SNAPSHOTS_LOAD_ROW = { kind: "load", name: "Read snapshots" }
 
-// lists: { snapperReady, snapshotsLoaded, snapshots, bigFiles }
+// lists: { snapperReady, snapshotsLoaded, snapshots, bigFiles, leftovers, buildDirs, backups }
 function diskItems(filter, lists) {
   var l = lists || {}
   if (filter === "files" || filter === "huge") return l.bigFiles || []
+  if (filter === "leftovers") return l.leftovers || []
+  if (filter === "build") return l.buildDirs || []
+  if (filter === "backups") return l.backups || []
   if (!l.snapperReady) return []
   if (!l.snapshotsLoaded) return [SNAPSHOTS_LOAD_ROW]
   return l.snapshots || []
 }
 
-function isFileFilter(filter) { return filter === "files" || filter === "huge" }
+function isFileFilter(filter) { return PATH_FILTERS.indexOf(filter) >= 0 }
+
+// The backend command o (or a click on the row's text) runs.
+function openArgs(item) {
+  var path = item ? item.path : ""
+  if (!path) return null
+  return [(PATH_VERBS[item.kind] || "bigfiles") + "-open", path]
+}
+
+// Where o opens: the folder itself for leftovers, the project for a build
+// folder, else the containing folder.
+function openTarget(item) {
+  if (item.kind === "leftover") return item.path
+  return item.dir
+}
+
+// "≈ X reclaimable" for the Disk lists that have a total: leftovers count
+// high and medium confidence only, build folders and backups count all.
+function diskTotalMb(filter, items) {
+  if (filter !== "leftovers" && filter !== "build" && filter !== "backups") return 0
+  var t = 0
+  for (var i = 0; i < (items || []).length; i++) {
+    if (filter === "leftovers" && items[i].confidence === "low") continue
+    t += (parseFloat(items[i].bytes) || 0) / (1024 * 1024)
+  }
+  return t
+}
 
 // ---------------------------------------------------------------- texts
 
@@ -151,6 +209,9 @@ function emptyText(tab, filter) {
   }
   if (tab === "disk") {
     if (filter === "snapshots") return { title: "No snapper snapshots", subtitle: "Snapper is not installed or has no config, or only the running system is there" }
+    if (filter === "leftovers") return { title: "No leftovers of removed apps", subtitle: "Folders in ~/.config, ~/.cache and ~/.local/share whose app is gone show up here" }
+    if (filter === "build") return { title: "No old Rust build folders", subtitle: "target/ next to a Cargo.toml, untouched for 14 days, in ~/Work, ~/projects, ~/code and the like (or the folders in ~/.config/yoyo.system-tidy/roots)" }
+    if (filter === "backups") return { title: "No Omarchy backups", subtitle: "Configs Omarchy reset leave a .bak.<time> copy in ~/.config" }
     return { title: "No files over " + (filter === "huge" ? "1 GiB" : "100 MiB"), subtitle: "Your home folder, without hidden folders, .git and node_modules" }
   }
   if (tab === "launchers") {
@@ -198,6 +259,12 @@ function cleanupSubtitle(row, loaded, status) {
     note += " · " + Model.formatMib(status.journalTotal) + " in total"
   if (row.key === "pacman" && status.pacmanTotal > 0)
     note += " · cache is " + Model.formatMib(status.pacmanTotal) + " in total"
+  if (row.key === "mise" && status.misePrunable) {
+    var versions = String(status.misePrunable).split(" ").filter(function(v) { return v !== "" })
+    note = versions.slice(0, 3).join(", ") + (versions.length > 3 ? " +" + (versions.length - 3) + " more" : "") + " · " + note
+  }
+  if (devCacheOrphan(status, row))
+    note = (row.dev === "nuget" ? "no dotnet SDK, leftovers" : row.dev + " is not installed, leftovers") + " · goes to Trash"
   if (row.key === "agents" && status.agentsRunning)
     note = "skips running " + status.agentsRunning.split(" ").join(", ") + " · " + note
   return note !== "" ? size + " · " + note : size
@@ -227,8 +294,47 @@ function fileArmedText() {
   return confirmHint("Moves it to Trash, restore it from there")
 }
 
-function cleanupArmedText(row) {
+function cleanupArmedText(row, status) {
+  if (devCacheOrphan(status, row)) return confirmHint("Moves the " + row.label + " leftovers to Trash")
   return confirmHint(row.warn || ("Deletes " + row.label.toLowerCase()))
+}
+
+// ---------------------------------------------------------------- path lists
+
+function pathTitle(item) {
+  return item.name
+}
+
+function pathSubtitle(item) {
+  var size = item.bytes >= 1024 * 1024 ? Model.formatMib(item.bytes / (1024 * 1024)) : Model.formatBytes(item.bytes)
+  if (item.kind === "leftover")
+    return size + " · changed " + Model.formatDay(item.mtime) + " · " + Model.homePath(item.dir) + " · " + (item.app ? item.app + " is not installed" : "no app found")
+  if (item.kind === "build") return size + " · built " + Model.formatDay(item.mtime) + " · " + Model.homePath(item.dir)
+  if (item.kind === "backup") {
+    var what = item.backupKind === "plugin" ? "removed plugin" : item.backupKind === "omarchy" ? "Omarchy backup" : "plain .bak, maybe not Omarchy's"
+    return size + " · saved " + Model.formatDay(item.mtime) + " · " + Model.homePath(item.dir) + " · " + what
+  }
+  return fileSubtitle(item)
+}
+
+// Badge on a path row: how sure the leftover guess is (high has none).
+function pathBadge(item) {
+  if (item.kind === "leftover" && item.confidence !== "high") return item.confidence === "low" ? "unsure" : "check"
+  return ""
+}
+
+function pathActionLabel(item) {
+  return item.kind === "build" ? "Clean" : "Trash"
+}
+
+function pathArmedText(item) {
+  if (item.kind === "leftover") {
+    if (item.confidence === "low") return confirmHint("No app found and used lately, check it first · moves it to Trash")
+    return confirmHint("Moves " + Model.homePath(item.path) + " to Trash, restore it from there")
+  }
+  if (item.kind === "build") return confirmHint("cargo clean in " + item.project + " (or moves target to Trash)")
+  if (item.kind === "backup") return confirmHint("Moves the backup to Trash, restore it from there")
+  return fileArmedText()
 }
 
 // ---------------------------------------------------------------- actions
@@ -275,6 +381,9 @@ function rowAction(ctx, item) {
   }
   if (ctx.tab === "disk") {
     if (item.kind === "load") return null
+    if (item.kind === "build") return { args: ["builddirs-clean", item.path], message: "Cleaning " + item.name + "…" }
+    if (item.kind === "leftover") return { args: ["leftovers-trash", item.path], message: "Moving " + item.name + " to Trash…" }
+    if (item.kind === "backup") return { args: ["backups-trash", item.path], message: "Moving " + item.name + " to Trash…" }
     if (item.path) return { args: ["bigfiles-trash", item.path], message: "Moving " + item.name + " to Trash…" }
     if (item.keep || !(item.number > 0)) return null
     return { args: ["snapshots-remove", item.config, String(item.number)], message: "Deleting snapshot " + item.number + "…" }

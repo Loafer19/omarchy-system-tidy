@@ -74,11 +74,17 @@ function parseAgents(text) {
   return rows
 }
 
+// Dev tool caches, one Cleanup row each (dev-KEY in cleanup-status).
+var DEV_CACHE_KEYS = ["pip", "npm", "cargo", "go", "bun", "yarn", "pnpm", "nuget", "devtools-mcp"]
+
 function parseCleanupStatus(text) {
   var rows = parseTsvRows(text, ["key", "mb"])
-  var result = { pacman: 0, coredump: 0, trash: 0, docker: 0, browser: 0, aur: 0, dev: 0, agents: 0, mise: 0, journal: 0, agentsRunning: "", pacmanTotal: 0, journalTotal: 0 }
+  var result = { pacman: 0, coredump: 0, trash: 0, docker: 0, browser: 0, aur: 0, agents: 0, mise: 0, journal: 0, agentsRunning: "", pacmanTotal: 0, journalTotal: 0, devOrphans: "", misePrunable: "" }
+  for (var d = 0; d < DEV_CACHE_KEYS.length; d++) result["dev-" + DEV_CACHE_KEYS[d]] = 0
   for (var i = 0; i < rows.length; i++) {
     if (rows[i].key === "journal-total") result.journalTotal = parseFloat(rows[i].mb) || 0
+    else if (rows[i].key === "dev-orphans") result.devOrphans = String(rows[i].mb || "").trim()
+    else if (rows[i].key === "mise-prunable") result.misePrunable = String(rows[i].mb || "").trim()
     else if (rows[i].key === "pacman-total") result.pacmanTotal = parseFloat(rows[i].mb) || 0
     else if (rows[i].key === "agents-running") result.agentsRunning = String(rows[i].mb || "").trim()
     else if (result.hasOwnProperty(rows[i].key)) result[rows[i].key] = parseFloat(rows[i].mb) || 0
@@ -126,6 +132,52 @@ function parseBigFiles(text) {
     return { bytes: parseFloat(r.bytes) || 0, mtime: parseInt(r.mtime, 10) || 0, path: r.path, name: r.path.slice(slash + 1), dir: r.path.slice(0, slash) || "/" }
   })
   rows.sort(function(a, b) { return b.bytes - a.bytes })
+  return rows
+}
+
+function splitPath(path) {
+  var slash = path.lastIndexOf("/")
+  return { name: path.slice(slash + 1), dir: path.slice(0, slash) || "/" }
+}
+
+function pathRows(text, fields, kind) {
+  return parseTsvRows(text, fields).filter(function(r) { return r.path.charAt(0) === "/" }).map(function(r) {
+    var parts = splitPath(r.path)
+    var row = { kind: kind, bytes: parseFloat(r.bytes) || 0, mtime: parseInt(r.mtime, 10) || 0, path: r.path, name: parts.name, dir: parts.dir }
+    for (var f = 0; f < fields.length; f++) if (row[fields[f]] === undefined) row[fields[f]] = r[fields[f]]
+    return row
+  })
+}
+
+// leftovers-list: biggest first. confidence is high, medium or low.
+function parseLeftovers(text) {
+  var rows = pathRows(text, ["bytes", "mtime", "confidence", "app", "path"], "leftover").map(function(r) {
+    if (r.confidence !== "high" && r.confidence !== "medium") r.confidence = "low"
+    return r
+  })
+  rows.sort(function(a, b) { return b.bytes - a.bytes })
+  return rows
+}
+
+// builddirs-list: biggest first; name is "project/target", dir the project.
+function parseBuildDirs(text) {
+  var rows = pathRows(text, ["bytes", "mtime", "path"], "build").map(function(r) {
+    var project = splitPath(r.dir)
+    r.name = project.name + "/target"
+    r.project = project.name
+    return r
+  })
+  rows.sort(function(a, b) { return b.bytes - a.bytes })
+  return rows
+}
+
+// backups-list: newest first. backupKind is omarchy, plugin or bak.
+function parseBackups(text) {
+  var rows = pathRows(text, ["bytes", "mtime", "backupKind", "path"], "backup").map(function(r) {
+    if (r.backupKind !== "omarchy" && r.backupKind !== "plugin") r.backupKind = "bak"
+    return r
+  })
+  rows.sort(function(a, b) { return b.mtime - a.mtime })
   return rows
 }
 

@@ -423,15 +423,6 @@ aur_cache_mb() {
   echo "$total"
 }
 
-dev_cache_mb() {
-  local total=0 d size
-  for d in "$HOME/.cache/pip" "$HOME/.npm" "$HOME/.cargo/registry" "$HOME/go/pkg/mod"; do
-    size=$(dir_size_mb "$d")
-    total=$((total + ${size:-0}))
-  done
-  echo "$total"
-}
-
 journal_size_mb() {
   local out
   out=$(journalctl --disk-usage 2>/dev/null | grep -oE '[0-9.]+[KMG]' | head -1 | awk '
@@ -666,22 +657,31 @@ agents_cache_clean() {
   return 0
 }
 
-# ~/.cache/mise + versions `mise prune` would delete.
-mise_unused_mb() {
-  command -v mise >/dev/null 2>&1 || { echo 0; return; }
-  local total=0 size path tool ver
-  size=$(dir_size_mb "${XDG_CACHE_HOME:-$HOME/.cache}/mise")
-  total=$((total + ${size:-0}))
-
+# tool@version of every install `mise prune` would delete (the same list
+# `mise prune --dry-run` acts on), one per line.
+mise_prunable() {
+  command -v mise >/dev/null 2>&1 || return 0
+  local tool ver
   while read -r tool ver _; do
     [[ -z "${tool:-}" ]] || [[ -z "${ver:-}" ]] && continue
     [[ "$tool" == "#"* ]] && continue
-    path=$(mise where "${tool}@${ver}" 2>/dev/null || true)
+    printf '%s@%s\n' "$tool" "$ver"
+  done < <(mise ls --prunable --installed --no-header 2>/dev/null || true)
+}
+
+# ~/.cache/mise + versions `mise prune` would delete.
+mise_unused_mb() {
+  command -v mise >/dev/null 2>&1 || { echo 0; return; }
+  local total=0 size path tv
+  size=$(dir_size_mb "${XDG_CACHE_HOME:-$HOME/.cache}/mise")
+  total=$((total + ${size:-0}))
+  while read -r tv; do
+    [[ -n "$tv" ]] || continue
+    path=$(mise where "$tv" 2>/dev/null || true)
     [[ -n "$path" ]] || continue
     size=$(dir_size_mb "$path")
     total=$((total + ${size:-0}))
-  done < <(mise ls --prunable --installed --no-header 2>/dev/null || true)
-
+  done < <(mise_prunable)
   echo "$total"
 }
 
@@ -700,27 +700,16 @@ cleanup_status() {
   printf 'docker\t%s\n' "$(docker_size_mb)"
   printf 'browser\t%s\n' "$(browser_cache_mb)"
   printf 'aur\t%s\n' "$(aur_cache_mb)"
-  printf 'dev\t%s\n' "$(dev_cache_mb)"
+  dev_cache_status
   printf 'agents\t%s\n' "$(agents_cache_mb)"
   printf 'agents-running\t%s\n' "$(agents_running_list)"
   printf 'mise\t%s\n' "$(mise_unused_mb)"
+  printf 'mise-prunable\t%s\n' "$(mise_prunable | tr '\n' ' ' | sed 's/ $//')"
   # Clean vacuums to 100 MiB, so only what is above that is reclaimable.
   local journal
   journal=$(journal_size_mb)
   printf 'journal\t%s\n' "$(awk -v j="$journal" 'BEGIN { r = j - 100; printf "%.1f\n", (r > 0 ? r : 0) }')"
   printf 'journal-total\t%s\n' "$journal"
-}
-
-dev_cache_clean() {
-  safe_clear_dir "$HOME/.cache/pip"
-  safe_clear_dir "$HOME/.npm"
-  safe_clear_dir "$HOME/.cargo/registry"
-  # Go module cache is often read-only.
-  if [[ -d "$HOME/go/pkg/mod" ]] && [[ ! -L "$HOME/go/pkg/mod" ]]; then
-    chmod -R u+w "$HOME/go/pkg/mod" 2>/dev/null || true
-  fi
-  safe_clear_dir "$HOME/go/pkg/mod"
-  return 0
 }
 
 cleanup_run() {
@@ -737,7 +726,8 @@ cleanup_run() {
       safe_clear_dir "$HOME/.cache/yay"
       safe_clear_dir "$HOME/.cache/paru"
       ;;
-    dev) dev_cache_clean ;;
+    dev-pip|dev-npm|dev-cargo|dev-go|dev-bun|dev-yarn|dev-pnpm|dev-nuget|dev-devtools-mcp)
+      dev_cache_clean "${1#dev-}" ;;
     agents) agents_cache_clean ;;
     mise) mise_unused_clean ;;
     journal) pkexec journalctl --vacuum-size=100M ;;
@@ -867,6 +857,532 @@ bigfiles_open() {
   setsid -f xdg-open "$(dirname -- "$target")" >/dev/null 2>&1 < /dev/null
 }
 
+# ---------------------------------------------------------------- home only
+# Everything below (dev caches, leftovers, build folders, Omarchy backups)
+# stays in $HOME: it never runs as root, never follows a symlink, and
+# removes through the owning tool or moves to the Trash (gio trash), so a
+# wrong guess can be restored.
+
+home_real() { realpath -e -- "$HOME" 2>/dev/null; }
+
+# A real (not symlinked) file or folder strictly inside $HOME, given by its
+# resolved path (lists print resolved paths, so a symlinked parent or ..
+# does not match). Prints it.
+home_target() {
+  local p="$1" home resolved
+  [[ "$p" == /* ]] || return 1
+  [[ "$p" == *$'\n'* || "$p" == *$'\t'* ]] && return 1
+  [[ -L "$p" ]] && return 1
+  home=$(home_real) || return 1
+  resolved=$(realpath -e -- "$p" 2>/dev/null) || return 1
+  [[ "$resolved" == "$p" && "$resolved" == "$home"/* ]] || return 1
+  printf '%s\n' "$resolved"
+}
+
+# Moves a validated path to the Trash.
+trash_home() {
+  command -v gio >/dev/null 2>&1 || { echo "gio is missing, nothing was moved" >&2; return 1; }
+  gio trash -- "$1"
+}
+
+# Newest change (seconds) anywhere under a path, never following links.
+newest_mtime() {
+  find "$1" -xdev -printf '%T@\n' 2>/dev/null | awk '{ sub(/\..*/, "", $1); if ($1 + 0 > m) m = $1 + 0 } END { printf "%d\n", m + 0 }'
+}
+
+bytes_of() {
+  du -sk -- "$1" 2>/dev/null | awk '{ printf "%d\n", $1 * 1024 }'
+}
+
+open_dir() {
+  setsid -f xdg-open "$1" >/dev/null 2>&1 < /dev/null
+}
+
+# ---------------------------------------------------------------- dev caches
+# One Cleanup row per tool: key|tool|paths (colon-separated, what the row
+# measures). With the tool installed its own command clears the cache; with
+# the tool gone the folders are leftovers and go to the Trash. NuGet counts
+# as gone when dotnet has no SDK (a runtime alone never fills it).
+dev_cache_catalog() {
+  local c="${XDG_CACHE_HOME:-$HOME/.cache}"
+  cat <<CATALOG
+pip|pip|$c/pip
+npm|npm|$HOME/.npm/_cacache:$HOME/.npm/_npx
+cargo|cargo|$HOME/.cargo/registry
+go|go|$HOME/go/pkg/mod:$c/go-build
+bun|bun|$HOME/.bun/install/cache
+yarn|yarn|$c/yarn:$HOME/.yarn/berry/cache
+pnpm|pnpm|$HOME/.local/share/pnpm/store
+nuget|dotnet|$HOME/.nuget/packages:$HOME/.local/share/NuGet
+devtools-mcp|-|$c/chrome-devtools-mcp
+CATALOG
+}
+
+dev_tool_present() {
+  case "$1" in
+    -) return 1 ;;
+    dotnet)
+      command -v dotnet >/dev/null 2>&1 || return 1
+      [[ -n "$(dotnet --list-sdks 2>/dev/null)" ]]
+      ;;
+    *) command -v "$1" >/dev/null 2>&1 ;;
+  esac
+}
+
+dev_paths_mb() {
+  local total=0 d size
+  local -a ds
+  IFS=: read -r -a ds <<<"$1"
+  for d in "${ds[@]}"; do
+    [[ -L "$d" ]] && continue
+    size=$(dir_size_mb "$d")
+    total=$((total + ${size:-0}))
+  done
+  echo "$total"
+}
+
+# dev-KEY<TAB>MiB per tool, then dev-orphans<TAB>keys whose tool is gone.
+dev_cache_status() {
+  local key tool paths mb orphans=""
+  while IFS='|' read -r key tool paths; do
+    mb=$(dev_paths_mb "$paths")
+    printf 'dev-%s\t%s\n' "$key" "$mb"
+    if [[ "$tool" != "-" && "$mb" -gt 0 ]] && ! dev_tool_present "$tool"; then
+      orphans+="${orphans:+ }$key"
+    fi
+  done < <(dev_cache_catalog)
+  printf 'dev-orphans\t%s\n' "$orphans"
+}
+
+dev_trash_paths() {
+  local d target moved=0
+  local -a ds
+  IFS=: read -r -a ds <<<"$1"
+  for d in "${ds[@]}"; do
+    [[ -d "$d" ]] || continue
+    target=$(home_target "$d") || continue
+    # Go's module cache is read-only, which a move across filesystems trips on.
+    [[ "$target" == */pkg/mod ]] && chmod -R u+w -- "$target" 2>/dev/null
+    trash_home "$target" || return 1
+    moved=1
+  done
+  [[ "$moved" -eq 1 ]]
+}
+
+dev_cache_clean() {
+  local want="$1" key tool paths
+  while IFS='|' read -r key tool paths; do
+    [[ "$key" == "$want" ]] || continue
+    if dev_tool_present "$tool"; then
+      case "$key" in
+        pip) pip cache purge </dev/null >/dev/null 2>&1 || true ;;
+        npm)
+          npm cache clean --force </dev/null >/dev/null 2>&1 || true
+          dev_trash_paths "$HOME/.npm/_npx" || true
+          ;;
+        go) go clean -cache -modcache </dev/null >/dev/null 2>&1 || true ;;
+        bun) bun pm cache rm </dev/null >/dev/null 2>&1 || true ;;
+        yarn)
+          yarn cache clean </dev/null >/dev/null 2>&1 || true
+          dev_trash_paths "$HOME/.yarn/berry/cache" || true
+          ;;
+        pnpm) pnpm store prune </dev/null >/dev/null 2>&1 || true ;;
+        nuget) dotnet nuget locals all --clear </dev/null >/dev/null 2>&1 || true ;;
+        *)
+          # cargo has no cache command of its own: the registry re-downloads.
+          dev_trash_paths "$paths" || return 1
+          echo "tidy: moved the $key cache to Trash"
+          return 0
+          ;;
+      esac
+      echo "tidy: $key cleared its cache"
+      return 0
+    fi
+    dev_trash_paths "$paths" || return 1
+    echo "tidy: moved the $key leftovers to Trash"
+    return 0
+  done < <(dev_cache_catalog)
+  exit 1
+}
+
+# ---------------------------------------------------------------- leftovers
+# Folders in ~/.config, ~/.cache, ~/.local/share and ~/.var/app whose app is
+# gone. A folder is owned (and never listed) when one of its names matches
+# an installed package, a path a package ships (usr/share/NAME, opt/NAME,
+# usr/bin/NAME, ...), a .desktop file (name, StartupWMClass, Exec), an
+# installed Flatpak, a command on PATH or in ~/.local/bin, ~/.cargo/bin,
+# mise and the like, or an alias of a known app (Slack is slack-desktop).
+LEFTOVER_ROOTS=(.config .cache .local/share .var/app)
+
+# The desktop, Omarchy, the shell and base tools, whose folders rarely match
+# a package name, in any root (lower case).
+LEFTOVER_KEEP_RE='^(omarchy|omarchy-.*|yoyo\..*|hypr|hyprland|hyprpaper|hyprlock|hypridle|uwsm|quickshell|waybar|walker|elephant|mako|swayosd|swaybg|kitty|alacritty|ghostty|foot|systemd|environment\.d|autostart|gtk-[0-9.]+|gtk|gnome|dconf|fontconfig|fonts|icons|themes|applications|mime|mimeapps\.list|menus|desktop-directories|xdg-desktop-portal.*|xdg|user-dirs\.dirs|user-dirs\.locale|pulse|pipewire|wireplumber|keyrings|trash|recently-used\.xbel|sounds|thumbnails|mesa_shader_cache|mesa_shader_cache_db|nvidia|radv_builtin_shaders.*|qt[56]ct|qtproject|kde.*|kdeglobals|kconf_update|ibus|fcitx5?|session|gstreamer-1\.0|vulkan|containers|flatpak|dbus-1|gvfs-metadata|tracker3|zsh|bash|fish|nvim|starship|direnv|lazygit|lazydocker|btop|fastfetch|mise|uv|nautilus|evince|imv|mpv|ffmpegthumbnailer|go|bun|npm|node|node-gyp|electron|chromium-flags\.conf|.*-flags\.conf|ms-playwright|history|sh|vim|wget|curl|git|gh|ssh|gnupg|pki|password-store|libvirt|virt-manager|docker|nix|snap|plasma.*|baloo.*|akonadi.*|xfce4|lxqt|cosmic|sway|i3|wayland|x11|xorg)$'
+
+# Folders a Cleanup row already measures and clears (root-relative, lower
+# case).
+LEFTOVER_CLEANUP_RE='^(\.cache/(yay|paru|pip|mise|go-build|yarn|pnpm|chrome-devtools-mcp|opencode|mozilla|google-chrome|chromium|bravesoftware|vivaldi)|\.local/share/(trash|mise|pnpm|nuget|opencode))$'
+
+# name (lower case)|App name|owner names (package, Flatpak id, command)
+leftover_aliases() {
+  cat <<'ALIASES'
+slack|Slack|slack slack-desktop slack-electron slack-desktop-wayland com.slack.slack
+code|VS Code|code visual-studio-code-bin visual-studio-code-insiders-bin code-oss vscodium vscodium-bin com.visualstudio.code
+code - oss|Code OSS|code code-oss com.visualstudio.code-oss
+code-oss|Code OSS|code code-oss
+vscodium|VSCodium|vscodium vscodium-bin codium com.vscodium.codium
+cursor|Cursor|cursor cursor-bin cursor-appimage
+discord|Discord|discord discord-canary discord-ptb vesktop com.discordapp.discord
+vesktop|Vesktop|vesktop vesktop-bin dev.vencord.vesktop
+google-chrome|Google Chrome|google-chrome google-chrome-beta google-chrome-unstable com.google.chrome
+spotify|Spotify|spotify spotify-launcher com.spotify.client
+obsidian|Obsidian|obsidian md.obsidian.obsidian
+telegramdesktop|Telegram|telegram-desktop telegram-desktop-bin org.telegram.desktop
+signal|Signal|signal-desktop signal-desktop-beta org.signal.signal
+zoom|Zoom|zoom us.zoom.zoom
+zoomus.conf|Zoom|zoom us.zoom.zoom
+teams-for-linux|Teams for Linux|teams-for-linux teams-for-linux-bin com.github.ismaelmartinez.teams_for_linux
+microsoft-edge|Microsoft Edge|microsoft-edge-stable-bin microsoft-edge-beta-bin com.microsoft.edge
+bravesoftware|Brave|brave brave-bin brave-browser com.brave.browser
+vivaldi|Vivaldi|vivaldi vivaldi-snapshot com.vivaldi.vivaldi
+1password|1Password|1password 1password-beta com.onepassword.onepassword
+bitwarden|Bitwarden|bitwarden bitwarden-bin com.bitwarden.desktop
+postman|Postman|postman postman-bin com.getpostman.postman
+dbeaverdata|DBeaver|dbeaver dbeaver-ce io.dbeaver.dbeaverce
+jetbrains|JetBrains IDEs|intellij-idea-community-edition intellij-idea-ultimate-edition pycharm-community-edition pycharm-professional webstorm phpstorm goland rider clion rustrover datagrip jetbrains-toolbox
+typora|Typora|typora
+notion-app|Notion|notion-app notion-app-electron
+whatsapp-for-linux|WhatsApp|whatsapp-for-linux
+steam|Steam|steam steam-native-runtime com.valvesoftware.steam
+heroic|Heroic|heroic-games-launcher heroic-games-launcher-bin com.heroicgameslauncher.hgl
+lutris|Lutris|lutris net.lutris.lutris
+libreoffice|LibreOffice|libreoffice-fresh libreoffice-still org.libreoffice.libreoffice
+gimp|GIMP|gimp org.gimp.gimp
+inkscape|Inkscape|inkscape org.inkscape.inkscape
+obs-studio|OBS Studio|obs-studio com.obsproject.studio
+blender|Blender|blender org.blender.blender
+kdenlive|Kdenlive|kdenlive org.kde.kdenlive
+audacity|Audacity|audacity org.audacityteam.audacity
+thunderbird|Thunderbird|thunderbird org.mozilla.thunderbird
+figma-linux|Figma|figma-linux figma-linux-bin io.github.figma_linux.figma_linux
+localsend|LocalSend|localsend localsend-bin org.localsend.localsend_app
+ALIASES
+}
+
+leftover_lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# Lower-case names that count as installed, one per line (deduplicated).
+leftover_owner_index() {
+  local d f
+  {
+    pacman -Qq 2>/dev/null || true
+    # Paths installed packages ship: usr/share/NAME, usr/lib/NAME, opt/NAME,
+    # etc/NAME, usr/bin/NAME (the files lists in the local database).
+    # shellcheck disable=SC2016 # awk fields, not shell ones
+    for f in "$ROOT"/var/lib/pacman/local/*/files; do
+      [[ -f "$f" ]] && printf '%s\n' "$f"
+    done | xargs -r -d '\n' awk -F/ '
+      $1 == "usr" && ($2 == "share" || $2 == "lib" || $2 == "lib32" || $2 == "bin" || $2 == "libexec") && $3 != "" { print $3 }
+      ($1 == "opt" || $1 == "etc") && $2 != "" { print $2 }
+      $1 == "etc" && $2 == "xdg" && $3 != "" { print $3 }
+    ' 2>/dev/null || true
+    for d in "$ROOT/usr/share/applications" "$HOME/.local/share/applications" \
+      "$ROOT/var/lib/flatpak/exports/share/applications" "$HOME/.local/share/flatpak/exports/share/applications"; do
+      [[ -d "$d" ]] || continue
+      for f in "$d"/*.desktop; do
+        [[ -f "$f" ]] || continue
+        f=${f##*/}; f=${f%.desktop}
+        printf '%s\n' "$f" "${f##*.}"
+      done
+      awk -F= '
+        $1 == "StartupWMClass" { print $2 }
+        $1 == "Exec" { split($2, a, " "); n = split(a[1], b, "/"); print b[n] }
+      ' "$d"/*.desktop 2>/dev/null || true
+    done
+    for d in "$ROOT/var/lib/flatpak/app" "$HOME/.local/share/flatpak/app"; do
+      [[ -d "$d" ]] || continue
+      for f in "$d"/*; do
+        [[ -d "$f" ]] || continue
+        f=${f##*/}
+        printf '%s\n' "$f" "${f##*.}"
+      done
+    done
+    # Commands: PATH plus the per-user tool homes, and mise's tools.
+    local IFS=:
+    for d in $PATH "$HOME/.local/bin" "$HOME/.cargo/bin" "$HOME/.bun/bin" "$HOME/go/bin" \
+      "$HOME/.local/share/mise/shims" "$HOME/.local/share/mise/installs"; do
+      [[ -d "$d" ]] || continue
+      find "$d" -maxdepth 1 -mindepth 1 -printf '%f\n' 2>/dev/null || true
+    done
+  } | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF && !seen[$0]++'
+}
+
+# Ownership of one folder name. Prints "owned", or "known|App" (a known app
+# that is not installed), or "unknown". Needs the index file in $1.
+leftover_owner() {
+  local index="$1" name="$2" root="$3" lc base n alias app owners o
+  lc=$(leftover_lc "$name")
+  lc=${lc#.}
+  local -a names=("$lc" "${lc// /-}" "${lc%.conf}")
+  # Reverse-DNS ids (Flatpak, Electron) also by their last part.
+  if [[ "$lc" =~ ^[a-z0-9_-]+(\.[a-z0-9_-]+){2,}$ ]]; then names+=("${lc##*.}"); fi
+  for base in "${lc%-desktop}" "${lc%-bin}" "${lc%-electron}"; do names+=("$base"); done
+  for n in "${names[@]}"; do
+    [[ -n "$n" ]] && grep -qxF -- "$n" "$index" && { echo owned; return; }
+  done
+  while IFS='|' read -r alias app owners; do
+    [[ "$alias" == "$lc" ]] || continue
+    for o in $owners; do
+      grep -qxF -- "$o" "$index" && { echo owned; return; }
+    done
+    echo "known|$app"
+    return
+  done < <(leftover_aliases)
+  if [[ "$root" == .var/app && "$lc" =~ ^[a-z0-9_-]+(\.[a-z0-9_-]+){2,}$ ]]; then
+    echo "known|$name"
+    return
+  fi
+  echo unknown
+}
+
+leftover_skipped() { # ROOT NAME
+  local lc
+  lc=$(leftover_lc "$2")
+  [[ "$lc" =~ $LEFTOVER_KEEP_RE ]] && return 0
+  [[ "${lc#.}" =~ $LEFTOVER_KEEP_RE ]] && return 0
+  [[ "$1/$lc" =~ $LEFTOVER_CLEANUP_RE ]]
+}
+
+# Confidence: high = a known app that is not installed and its folder is
+# untouched for 30 days; medium = the same but touched lately, or an
+# unknown folder untouched for 180 days; low = an unknown folder touched
+# lately (no Trash total, a stronger warning).
+leftover_confidence() { # OWNER MTIME
+  local now age
+  now=$(date +%s)
+  age=$(((now - $2) / 86400))
+  case "$1" in
+    known*) if [[ "$age" -ge 30 ]]; then echo high; else echo medium; fi ;;
+    *) if [[ "$age" -ge 180 ]]; then echo medium; else echo low; fi ;;
+  esac
+}
+
+# leftovers-list [MIN_MIB]  ->  bytes \t mtime \t confidence \t app \t path
+leftovers_list() {
+  local min="${1:-1}" home index rel root d name owner mtime bytes app
+  [[ "$min" =~ ^[1-9][0-9]{0,6}$ ]] || { echo "refusing: invalid size '$min'" >&2; exit 2; }
+  home=$(home_real) || return 0
+  index=$(mktemp "${TMPDIR:-/tmp}/tidy-owners.XXXXXX")
+  leftover_owner_index > "$index"
+  for rel in "${LEFTOVER_ROOTS[@]}"; do
+    root="$home/$rel"
+    [[ -d "$root" && ! -L "$root" ]] || continue
+    for d in "$root"/* "$root"/.[!.]*; do
+      [[ -d "$d" && ! -L "$d" ]] || continue
+      name=${d##*/}
+      [[ "$name" == *$'\n'* || "$name" == *$'\t'* ]] && continue
+      leftover_skipped "$rel" "$name" && continue
+      owner=$(leftover_owner "$index" "$name" "$rel")
+      [[ "$owner" == owned ]] && continue
+      bytes=$(bytes_of "$d")
+      [[ "${bytes:-0}" -ge $((min * 1048576)) ]] || continue
+      mtime=$(newest_mtime "$d")
+      app=""; [[ "$owner" == known* ]] && app=${owner#known|}
+      printf '%s\t%s\t%s\t%s\t%s\n' "$bytes" "$mtime" "$(leftover_confidence "$owner" "$mtime")" "$app" "$d"
+    done
+  done | sort -t $'\t' -k1,1nr | head -200 || true
+  rm -f "$index"
+}
+
+# A folder leftovers-trash may move: a real folder right inside one of the
+# roots, not kept, and still without an owner. Prints its path.
+leftover_target() {
+  local target home rel parent name index owner
+  target=$(home_target "$1") || return 1
+  [[ -d "$target" ]] || return 1
+  home=$(home_real) || return 1
+  parent=${target%/*}; name=${target##*/}
+  for rel in "${LEFTOVER_ROOTS[@]}"; do
+    [[ "$parent" == "$home/$rel" ]] || continue
+    leftover_skipped "$rel" "$name" && return 1
+    index=$(mktemp "${TMPDIR:-/tmp}/tidy-owners.XXXXXX")
+    leftover_owner_index > "$index"
+    owner=$(leftover_owner "$index" "$name" "$rel")
+    rm -f "$index"
+    [[ "$owner" == owned ]] && return 3
+    printf '%s\n' "$target"
+    return 0
+  done
+  return 1
+}
+
+leftovers_trash() {
+  [[ "$#" -eq 0 ]] && exit 0
+  local target rc=0
+  target=$(leftover_target "$1") || rc=$?
+  if [[ "$rc" -eq 3 ]]; then echo "refusing: it belongs to an installed app" >&2; exit 2; fi
+  [[ "$rc" -eq 0 ]] || { echo "refusing: not a leftover folder in your home folder" >&2; exit 2; }
+  trash_home "$target" || exit 1
+  echo "tidy: moved ${target#"$(home_real)"/} to Trash"
+}
+
+leftovers_open() {
+  [[ "$#" -eq 0 ]] && exit 0
+  local target
+  target=$(home_target "$1") && [[ -d "$target" ]] || { echo "refusing: not a folder in your home folder" >&2; exit 2; }
+  open_dir "$target"
+}
+
+# ---------------------------------------------------------------- build dirs
+# Rust target/ folders next to a Cargo.toml, untouched for 14 days, inside
+# the roots listed in ~/.config/yoyo.system-tidy/roots (one folder per line,
+# ~ allowed, # comments) or, without that file, ~/Work, ~/work, ~/projects,
+# ~/Projects, ~/code, ~/src, ~/dev and ~/repos.
+BUILD_MAX_AGE_DAYS=14
+
+build_roots() {
+  local home file line p
+  home=$(home_real) || return 0
+  file="$home/.config/yoyo.system-tidy/roots"
+  {
+    if [[ -f "$file" && ! -L "$file" ]]; then
+      while IFS= read -r line || [[ -n "$line" ]]; do
+        line=${line%%#*}
+        line=$(sed 's/^[[:space:]]*//; s/[[:space:]]*$//' <<<"$line")
+        [[ -n "$line" ]] || continue
+        [[ "$line" == "~" ]] && line=$home
+        [[ "$line" == \~/* ]] && line="$home/${line#\~/}"
+        while [[ "$line" == */ && "$line" != / ]]; do line=${line%/}; done
+        printf '%s\n' "$line"
+      done < "$file"
+    else
+      for p in Work work projects Projects code src dev repos; do printf '%s\n' "$home/$p"; done
+    fi
+  } | while IFS= read -r p; do
+    p=$(home_target "$p") && [[ -d "$p" ]] && printf '%s\n' "$p"
+  done | awk '!seen[$0]++'
+}
+
+# builddirs-list [MIN_MIB]  ->  bytes \t mtime \t target path
+builddirs_list() {
+  local min="${1:-50}" root t proj mtime bytes cutoff
+  [[ "$min" =~ ^[1-9][0-9]{0,6}$ ]] || { echo "refusing: invalid size '$min'" >&2; exit 2; }
+  cutoff=$(($(date +%s) - BUILD_MAX_AGE_DAYS * 86400))
+  while IFS= read -r root; do
+    find "$root" -xdev \( -name .git -o -name node_modules \) -prune -o -type d -name target -print -prune 2>/dev/null || true
+  done < <(build_roots) | awk '!seen[$0]++' | while IFS= read -r t; do
+    [[ -L "$t" || "$t" == *$'\t'* ]] && continue
+    proj=${t%/target}
+    [[ -f "$proj/Cargo.toml" && ! -L "$proj/Cargo.toml" ]] || continue
+    mtime=$(newest_mtime "$t")
+    [[ "$mtime" -le "$cutoff" ]] || continue
+    bytes=$(bytes_of "$t")
+    [[ "${bytes:-0}" -ge $((min * 1048576)) ]] || continue
+    printf '%s\t%s\t%s\n' "$bytes" "$mtime" "$t"
+  done | sort -t $'\t' -k1,1nr | head -200 || true
+}
+
+# A target/ folder builddirs-clean may clear. Prints its path.
+builddir_target() {
+  local target root
+  target=$(home_target "$1") || return 1
+  [[ -d "$target" && "${target##*/}" == target ]] || return 1
+  [[ -f "${target%/target}/Cargo.toml" && ! -L "${target%/target}/Cargo.toml" ]] || return 1
+  while IFS= read -r root; do
+    [[ "$target" == "$root"/* ]] && { printf '%s\n' "$target"; return 0; }
+  done < <(build_roots)
+  return 1
+}
+
+# cargo clean on exactly that folder (CARGO_TARGET_DIR pins it, offline, no
+# toolchain downloads); whatever is left, or no cargo, goes to the Trash.
+builddirs_clean() {
+  [[ "$#" -eq 0 ]] && exit 0
+  local target proj
+  target=$(builddir_target "$1") || { echo "refusing: not a Rust target folder in your build roots" >&2; exit 2; }
+  proj=${target%/target}
+  if command -v cargo >/dev/null 2>&1; then
+    (cd "$proj" && CARGO_TARGET_DIR="$target" RUSTUP_AUTO_INSTALL=0 cargo clean --offline --manifest-path "$proj/Cargo.toml" </dev/null >/dev/null 2>&1) || true
+    if [[ ! -e "$target" ]]; then echo "tidy: cargo clean in ${proj##*/}"; return 0; fi
+  fi
+  trash_home "$target" || exit 1
+  echo "tidy: moved ${proj##*/}/target to Trash"
+}
+
+builddirs_open() {
+  [[ "$#" -eq 0 ]] && exit 0
+  local target
+  target=$(builddir_target "$1") || { echo "refusing: not a Rust target folder in your build roots" >&2; exit 2; }
+  open_dir "${target%/target}"
+}
+
+# ---------------------------------------------------------------- backups
+# What Omarchy leaves when it resets a config: FILE.bak.<unix time> next to
+# it (omarchy-refresh-config, omarchy-refresh-dock, the monitors.lua
+# upgrade) and, for a plugin folder without git, plugins/.<id>.bak.<UTC
+# YYYYMMDDHHMMSS>[-N] (omarchy-plugin-remove). Plain *.bak files in
+# ~/.config are listed too, as "bak" (maybe not Omarchy's).
+BACKUP_STAMP_RE='\.bak\.[0-9]{10}$'
+BACKUP_PLUGIN_RE='^\..+\.bak\.[0-9]{14}(-[0-9]+)?$'
+
+backup_kind() { # resolved path -> omarchy | plugin | bak, or fails
+  local p="$1" cfg name
+  cfg="$(home_real)/.config"
+  [[ "$p" == "$cfg"/* ]] || return 1
+  name=${p##*/}
+  if [[ "${p%/*}" == "$cfg/omarchy/plugins" && "$name" =~ $BACKUP_PLUGIN_RE ]]; then echo plugin; return 0; fi
+  [[ -f "$p" ]] || return 1
+  # Never inside a plugin's own folder.
+  [[ "$p" == "$cfg/omarchy/plugins/"*/* ]] && return 1
+  if [[ "$name" =~ $BACKUP_STAMP_RE ]]; then echo omarchy; return 0; fi
+  if [[ "$name" == ?*.bak ]]; then echo bak; return 0; fi
+  return 1
+}
+
+# backups-list  ->  bytes \t time (s) \t kind \t path
+backups_list() {
+  local cfg p kind when stamp
+  cfg="$(home_real)/.config"
+  [[ -d "$cfg" && ! -L "$cfg" ]] || return 0
+  {
+    find "$cfg" -xdev -maxdepth 4 -path "$cfg/omarchy/plugins/*" -prune -o -type f \( -name '*.bak.*' -o -name '*.bak' \) -print 2>/dev/null || true
+    find "$cfg/omarchy/plugins" -mindepth 1 -maxdepth 1 -name '.*.bak.*' \( -type f -o -type d \) -print 2>/dev/null || true
+  } | while IFS= read -r p; do
+    [[ -L "$p" || "$p" == *$'\t'* ]] && continue
+    kind=$(backup_kind "$p") || continue
+    case "$kind" in
+      omarchy) when=${p##*.} ;;
+      plugin)
+        stamp=${p##*.bak.}; stamp=${stamp%%-*}
+        when=$(date -u -d "${stamp:0:4}-${stamp:4:2}-${stamp:6:2} ${stamp:8:2}:${stamp:10:2}:${stamp:12:2}" +%s 2>/dev/null || echo 0)
+        ;;
+      *) when=$(stat -c %Y -- "$p" 2>/dev/null || echo 0) ;;
+    esac
+    printf '%s\t%s\t%s\t%s\n' "$(bytes_of "$p")" "$when" "$kind" "$p"
+  done | sort -t $'\t' -k2,2nr | head -200 || true
+}
+
+backup_target() {
+  local target
+  target=$(home_target "$1") || return 1
+  backup_kind "$target" >/dev/null || return 1
+  printf '%s\n' "$target"
+}
+
+backups_trash() {
+  [[ "$#" -eq 0 ]] && exit 0
+  local target
+  target=$(backup_target "$1") || { echo "refusing: not an Omarchy backup in ~/.config" >&2; exit 2; }
+  trash_home "$target" || exit 1
+  echo "tidy: moved ${target##*/} to Trash"
+}
+
+backups_open() {
+  [[ "$#" -eq 0 ]] && exit 0
+  local target
+  target=$(backup_target "$1") || { echo "refusing: not an Omarchy backup in ~/.config" >&2; exit 2; }
+  open_dir "${target%/*}"
+}
+
 cmd="${1:-}"
 shift || true
 case "$cmd" in
@@ -896,5 +1412,14 @@ case "$cmd" in
   bigfiles-list) bigfiles_list "$@" ;;
   bigfiles-trash) bigfiles_trash "$@" ;;
   bigfiles-open) bigfiles_open "$@" ;;
+  leftovers-list) leftovers_list "$@" ;;
+  leftovers-trash) leftovers_trash "$@" ;;
+  leftovers-open) leftovers_open "$@" ;;
+  builddirs-list) builddirs_list "$@" ;;
+  builddirs-clean) builddirs_clean "$@" ;;
+  builddirs-open) builddirs_open "$@" ;;
+  backups-list) backups_list ;;
+  backups-trash) backups_trash "$@" ;;
+  backups-open) backups_open "$@" ;;
   *) echo "unknown command: $cmd" >&2; exit 1 ;;
 esac
