@@ -571,12 +571,18 @@ expect "size threshold" "$(B builddirs-list 50)" ""
 mkdir -p "$HOME/.config/yoyo.system-tidy"; printf '# my roots\n~/Other/\n%s/Games\n' "$tmp" > "$HOME/.config/yoyo.system-tidy/roots"
 expect "roots file replaces the defaults, outside-home roots ignored" "$(B builddirs-list 1 | cut -f3 | sed "s#$HOME/##")" "Other/proj/target"
 rm "$HOME/.config/yoyo.system-tidy/roots"
-stub cargo 'printf "cargo-env %s\n" "$CARGO_TARGET_DIR" >> "$CALLS"; [ -f "$FX/cargo-fail" ] && exit 1; rm -r -- "$CARGO_TARGET_DIR"'
-reset_calls; out=$(B builddirs-clean "$HOME/Work/oldproj/target")
-expect_has "cargo clean, offline, on its manifest" "$(calls)" "cargo clean --offline --manifest-path $HOME/Work/oldproj/Cargo.toml"
-expect_has "...pinned to exactly that folder" "$(calls)" "cargo-env $HOME/Work/oldproj/target"
-expect "cargo clean reports" "$out" "tidy: cargo clean in oldproj"
-expect_lacks "...nothing to Trash" "$(calls)" "gio"
+# As cargo clean really behaves with build.build-dir set: it clears the
+# target dir and the separate build dir, wherever that is.
+stub cargo 'printf "cargo-env %s\n" "$CARGO_TARGET_DIR" >> "$CALLS"; rm -r -- "$CARGO_TARGET_DIR"; [ -n "${CARGO_BUILD_BUILD_DIR:-}" ] && rm -rf -- "$CARGO_BUILD_BUILD_DIR"; exit 0'
+mkdir -p "$HOME/scratch/build-oldproj/debug"; printf 'x' > "$HOME/scratch/build-oldproj/debug/kept"
+mkdir -p "$HOME/Work/oldproj/.cargo"; printf '[build]\nbuild-dir = "%s/scratch/build-oldproj"\n' "$HOME" > "$HOME/Work/oldproj/.cargo/config.toml"
+reset_calls; out=$(CARGO_BUILD_BUILD_DIR="$HOME/scratch/build-oldproj" B builddirs-clean "$HOME/Work/oldproj/target")
+expect "only the selected folder goes to Trash" "$(calls | grep ^gio)" "gio trash -- $HOME/Work/oldproj/target"
+expect "...and the move is reported" "$out" "tidy: moved oldproj/target to Trash"
+expect_lacks "...cargo is never run (it would also clear its build dir)" "$(calls)" "cargo"
+exists "...a separately configured build dir stays" "$HOME/scratch/build-oldproj/debug/kept"
+exists "...project files stay" "$HOME/Work/oldproj/.cargo/config.toml"
+rm -rf "$HOME/Work/oldproj/.cargo" "$HOME/scratch"
 
 echo "-- the stale check is made again right before cleaning"
 fresh_target() { mk "$HOME/Work/oldproj/target/debug/big"; old "$HOME/Work/oldproj/target" "30 days ago"; }
@@ -589,7 +595,7 @@ expect_has "...says it is no longer stale" "$err" "no longer a stale build"
 exists "...nothing deleted" "$HOME/Work/oldproj/target/debug/big"
 fresh_target
 truncate -s 1K "$HOME/Work/oldproj/target/debug/big"; old "$HOME/Work/oldproj/target" "30 days ago"
-expect "a folder that shrank is still stale: still cleaned, the size floor is only the list's" "$(B builddirs-clean "$HOME/Work/oldproj/target" | tail -1)" "tidy: cargo clean in oldproj"
+expect "a folder that shrank is still stale: still cleaned, the size floor is only the list's" "$(B builddirs-clean "$HOME/Work/oldproj/target" | tail -1)" "tidy: moved oldproj/target to Trash"
 fresh_target
 rm "$HOME/Work/oldproj/Cargo.toml"
 reset_calls; expect "Cargo.toml gone since: refused (rc 2)" "$(rc_of B builddirs-clean "$HOME/Work/oldproj/target"):$(calls)" "2:"
@@ -597,14 +603,13 @@ reset_calls; expect "Cargo.toml gone since: refused (rc 2)" "$(rc_of B builddirs
 fresh_target
 touch "$HOME/Work/oldproj/target/debug"
 reset_calls; expect "only the folder itself touched lately: refused too (rc 2)" "$(rc_of B builddirs-clean "$HOME/Work/oldproj/target"):$(calls)" "2:"
-fresh_target; touch "$FX/cargo-fail"
-reset_calls; out=$(B builddirs-clean "$HOME/Work/oldproj/target")
-expect_has "cargo failed: target to Trash" "$(calls)" "gio trash -- $HOME/Work/oldproj/target"
-expect "...and the failure is in the result" "$out" "tidy: cargo clean failed (exit 1), moved oldproj/target to Trash"
-rm -f "$FX/cargo-fail"
+fresh_target
+stub gio 'exit 1'
+reset_calls; expect "gio fails: reported, non-zero exit" "$(rc_of B builddirs-clean "$HOME/Work/oldproj/target")" "1"
+stub gio
 fresh_target
 reset_calls; out=$(B builddirs-clean "$HOME/Work/oldproj/target")
-expect_has "still stale: cargo clean runs" "$(calls)" "cargo clean --offline"
+expect "still stale: only that folder to Trash" "$(calls | grep -E '^(gio|cargo)')" "gio trash -- $HOME/Work/oldproj/target"
 ln -s "$HOME/Work/oldproj/target" "$HOME/Work/linked-target"
 mkdir -p "$HOME/Work/linkproj"; : > "$HOME/Work/linkproj/Cargo.toml"; ln -s "$HOME/Work/oldproj/target" "$HOME/Work/linkproj/target"
 for bad in "$HOME/Other/proj/target" "$HOME/Work/notrust/target" "$HOME/Work/oldproj" "$HOME/Work/linkproj/target" \

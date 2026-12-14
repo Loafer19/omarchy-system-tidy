@@ -224,7 +224,7 @@ eq("diskItems: new lists", [R.diskItems("leftovers", { leftovers: lefts }).lengt
 eq("path filters show the o hint", ["files", "huge", "leftovers", "build", "backups", "snapshots"].map(R.isFileFilter), [true, true, true, true, true, false])
 eq("disk rowKey per kind", [R.rowKey("disk", "", slack), R.rowKey("disk", "", build), R.rowKey("disk", "", bak)],
   ["disk:leftover:/home/u/.config/Slack", "disk:build:/home/u/Work/vivi/target", "disk:backup:/home/u/.config/hypr/hyprland.lua.bak.1753814289"])
-eq("rowAction per kind: Trash or cargo clean, never rm", [R.rowAction(d, slack), R.rowAction(d, build), R.rowAction(d, bak)], [
+eq("rowAction per kind: Trash, never rm", [R.rowAction(d, slack), R.rowAction(d, build), R.rowAction(d, bak)], [
   { args: ["leftovers-trash", "/home/u/.config/Slack"], message: "Moving Slack to Trash…" },
   { args: ["builddirs-clean", "/home/u/Work/vivi/target"], message: "Cleaning vivi/target…" },
   { args: ["backups-trash", "/home/u/.config/hypr/hyprland.lua.bak.1753814289"], message: "Moving hyprland.lua.bak.1753814289 to Trash…" }])
@@ -244,7 +244,7 @@ eq("action labels", [R.pathActionLabel(slack), R.pathActionLabel(build), R.pathA
 eq("armed texts", [R.pathArmedText(slack), R.pathArmedText(mystery), R.pathArmedText(build), R.pathArmedText(bak), R.pathArmedText(file)], [
   "Moves ~/.config/Slack to Trash, restore it from there — again to confirm",
   "No app found and used lately, check it first · moves it to Trash — again to confirm",
-  "cargo clean in vivi (or moves target to Trash) — again to confirm",
+  "Moves vivi/target to Trash, restore it from there — again to confirm",
   "Moves the backup to Trash, restore it from there — again to confirm",
   R.fileArmedText()])
 eq("diskTotalMb: leftovers without low, all build and backups, none for files", [

@@ -1467,31 +1467,24 @@ builddir_target() {
   return 1
 }
 
-# cargo clean on exactly that folder (CARGO_TARGET_DIR pins it, offline, no
-# toolchain downloads); whatever is left, or no cargo, goes to the Trash.
+# Only the selected folder moves to the Trash (gio trash), never cargo
+# clean: cargo clean also clears the separately configured build
+# directory (build.build-dir, CARGO_BUILD_BUILD_DIR), which can point
+# somewhere other than the confirmed target/ folder.
 # The list may be minutes old: the folder is in the roots, has its
 # Cargo.toml and has been still for 14 days, checked again now with the
-# listing's own test (a build started since, or a Cargo.toml gone, refuse). A failing cargo
-# is said in the result before the fallback moves what is left (the age is
-# not asked again then: cargo's own deletions touch the folder).
+# listing's own test (a build started since, or a Cargo.toml gone, refuse).
 builddirs_clean() {
   [[ "$#" -eq 0 ]] && exit 0
-  local target proj out rc=0 last why=""
+  local target proj
   target=$(builddir_target "$1") || { echo "refusing: not a Rust target folder in your build roots" >&2; exit 2; }
   build_stale "$target" 0 >/dev/null || {
     echo "refusing: ${target%/target} is no longer a stale build (changed in the last $BUILD_MAX_AGE_DAYS days or no Cargo.toml), refresh the list" >&2
     exit 2
   }
   proj=${target%/target}
-  if command -v cargo >/dev/null 2>&1; then
-    out=$(cd "$proj" && CARGO_TARGET_DIR="$target" RUSTUP_AUTO_INSTALL=0 timeout 600 cargo clean --offline --manifest-path "$proj/Cargo.toml" </dev/null 2>&1) || rc=$?
-    if [[ "$rc" -eq 0 && ! -e "$target" ]]; then echo "tidy: cargo clean in ${proj##*/}"; return 0; fi
-    last=$(tail -n1 <<<"$out" | tr -d '\r')
-    why="cargo clean failed (exit $rc)${last:+: $last}, "
-    [[ -d "$target" ]] || { echo "tidy: $why""nothing left to move" >&2; exit 1; }
-  fi
   trash_home "$target" || exit 1
-  echo "tidy: ${why}moved ${proj##*/}/target to Trash"
+  echo "tidy: moved ${proj##*/}/target to Trash"
 }
 
 builddirs_open() {

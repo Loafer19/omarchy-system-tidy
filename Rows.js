@@ -356,7 +356,7 @@ function pathArmedText(item) {
     if (item.confidence === "low") return confirmHint("No app found and used lately, check it first · moves it to Trash")
     return confirmHint("Moves " + Model.homePath(item.path) + " to Trash, restore it from there")
   }
-  if (item.kind === "build") return confirmHint("cargo clean in " + item.project + " (or moves target to Trash)")
+  if (item.kind === "build") return confirmHint("Moves " + item.project + "/target to Trash, restore it from there")
   if (item.kind === "backup") return confirmHint("Moves the backup to Trash, restore it from there")
   return fileArmedText()
 }

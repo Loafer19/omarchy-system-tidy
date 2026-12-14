@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.7.2
+
+The finding of the 1.7.1 review:
+
+- **Build dirs move only the confirmed folder to the Trash.** `builddirs-clean` no longer runs `cargo clean`: that command also clears the separately configured build directory (`build.build-dir`, `CARGO_BUILD_BUILD_DIR`), which can point somewhere other than the `target/` folder you confirmed. Now only the selected, re-validated `target/` folder goes to the Trash with `gio trash`, so it can be restored. The checks right before the move are the same as in 1.7.1: the folder is in the build roots, a real folder named `target` with a real `Cargo.toml` beside it, no symlink, and nothing in it changed for 14 days, else exit 2 and "refresh the list". A failing `gio` is reported and exits non-zero. The confirm text says "Moves PROJECT/target to Trash". `cargo` is no longer needed for Build dirs.
+- Tests: the cargo stub now behaves like cargo with `build-dir` set (it clears the target dir and the separate build dir), and the tests check that cargo is never run and the build dir stays; a failing `gio` is reported; the confirm text is checked.
 ## v1.7.1
 
 Both findings of the 1.7.0 review, `scripts/backend.sh` only plus the row texts:

@@ -42,10 +42,11 @@ Bar widget that audits clutter and cleans it from one panel.
     clean, a build that started since is refused), in `~/Work`, `~/work`, `~/projects`,
     `~/Projects`, `~/code`, `~/src`, `~/dev` and `~/repos`. List your own
     folders in `~/.config/yoyo.system-tidy/roots` (one per line, `~` works,
-    `#` comments; it replaces the defaults). Clean runs `cargo clean` on
-    exactly that folder (`CARGO_TARGET_DIR` pinned, `--offline`, no
-    toolchain downloads); without cargo, or if it fails, the folder goes to
-    the Trash. **o** opens the project.
+    `#` comments; it replaces the defaults). Clean moves
+    exactly that `target/` folder to the Trash with `gio trash`, so it can
+    be restored; `cargo` is never run, as `cargo clean` also clears a
+    separately configured build directory, which can be outside the folder
+    you confirmed. **o** opens the project.
   - **Backups**: what Omarchy leaves when it resets a config,
     `FILE.bak.<unix time>` next to it (`omarchy refresh …`, the dock reset,
     the `monitors.lua` upgrade), and `plugins/.<id>.bak.<UTC time>` from
@@ -149,7 +150,7 @@ Trash re-checks the owner first and refuses if the app is installed by now.
 - `pacman-contrib` (paccache, pacdiff) and `expac` (package sizes)
 - Optional: `docker`, `mise`; `snapper` and `jq` for Disk › Snapshots,
   `gio` (glib2) and `xdg-open` for large files, leftovers, build folders,
-  backups and the dev caches whose tool is gone; `cargo` for Build dirs
+  backups and build folders
 - Package and pacnew removal, pacman cache, coredumps, journal and
   snapshots (reading and deleting) go through `pkexec`.
 
